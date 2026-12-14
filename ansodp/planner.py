@@ -88,6 +88,7 @@ class SqlPlanner:
         self.dialect = dialect
         self.cost_model = cost_model
         self.decisions: list[dict[str, Any]] = []
+        self.salt_decisions: list[dict[str, Any]] = []
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -904,13 +905,29 @@ class SqlPlanner:
                 for subset_id in relation_ids:
                     self.executor.measure_stats(subset_id, list(dict.fromkeys(left_keys)))
             right_rows = self._rows(table_ids[right_key])
+            skewed = self._skewed(relation_ids, left_keys)
+            imbalance_gain = self._imbalance_gain(relation_ids)
             salted = (
                 self.salt_factor > 1
                 and right_rows is not None
                 and self.broadcast_max_rows is not None
                 and right_rows <= self.broadcast_max_rows
-                and self._skewed(relation_ids, left_keys)
-                and self._imbalance_gain(relation_ids) >= self.salt_min_gain
+                and skewed
+                and imbalance_gain >= self.salt_min_gain
+            )
+            self.salt_decisions.append(
+                {
+                    "join": index,
+                    "left_rows": self._rows(relation_ids),
+                    "right_rows": right_rows,
+                    "salt_factor": self.salt_factor,
+                    "measure_skew": self.measure_skew,
+                    "skew_threshold": self.skew_threshold,
+                    "skewed": skewed,
+                    "imbalance_gain": imbalance_gain,
+                    "salt_min_gain": self.salt_min_gain,
+                    "salted": salted,
+                }
             )
             if salted:
                 salted_ids = self.executor.parallel_map(

@@ -47,6 +47,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--query", default="two", choices=("single", "two"))
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--broadcast-max-rows", type=int, default=10_000_000)
+    parser.add_argument("--salt-factor", type=int, default=1)
+    parser.add_argument("--measure-skew", action="store_true")
+    parser.add_argument("--skew-threshold", type=float, default=0.4)
+    parser.add_argument("--salt-min-gain", type=float, default=0.1)
     parser.add_argument("--model", default=None, help="optional C2 model path (with .meta.json)")
     parser.add_argument("--verify", action="store_true", help="compare with a local DuckDB reference")
     args = parser.parse_args(argv)
@@ -88,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
             coordinator=executor.nodes[0],
             partitions=len(executor.nodes),
             broadcast_max_rows=args.broadcast_max_rows,
+            salt_factor=args.salt_factor,
+            skew_threshold=args.skew_threshold,
+            measure_skew=args.measure_skew,
+            salt_min_gain=args.salt_min_gain,
             cost_model=cost_model,
         )
         started = time.perf_counter()
@@ -101,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
             "tasks": len(result.tasks),
             "task_kinds": sorted({task.kind.value if task.kind else "?" for task in result.tasks}),
             "decisions": planner.decisions,
+            "salt_decisions": planner.salt_decisions,
             "model": args.model,
         }
         if args.verify:

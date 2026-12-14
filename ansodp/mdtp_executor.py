@@ -702,12 +702,16 @@ class MdtpExecutor:
         response = self._client(subset.node).table_stats(
             self.database, self.schema, physical, columns=list(columns) if columns else None, sample_rows=sample_rows
         )
+        sampled_rows = int(response.get("sampled_rows") or response.get("sample_rows") or rows or 0)
+        # table_stats returns top-k counts for the sample, not for the whole
+        # table. Scale them so skew ratios can be compared with subset.rows.
+        scale = (rows / sampled_rows) if sampled_rows and rows and sampled_rows < rows else 1.0
         measured: dict[str, dict[str, Any]] = {}
         for item in response.get("columns", []):
             measured[item["name"]] = {
                 "ndv": int(item["ndv_approx"]) if item.get("ndv_approx") is not None else None,
                 "top_values": [
-                    [str(value["value"]), int(value["count"])]
+                    [str(value["value"]), int(round(value["count"] * scale))]
                     for value in (item.get("top_k") or [])[:top_k]
                 ],
             }
