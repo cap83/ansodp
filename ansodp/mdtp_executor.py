@@ -518,17 +518,24 @@ class MdtpExecutor:
         *,
         nodes: Sequence[str] | None = None,
         prefix: str | None = None,
+        by_hash: bool = True,
     ) -> list[Task]:
         if partitions < 1:
             raise ValueError("partitions must be >= 1")
         if not keys:
             raise ValueError("shuffle needs at least one key")
+        if not by_hash and len(keys) != 1:
+            raise ValueError("value shuffle needs exactly one integer key")
         subset = self.ensure_live(subset_id)
         home = subset.node
         home_physical = self._physical(subset_id, home)
         target_nodes = tuple(nodes) if nodes else self.nodes
-        key_sql = ", ".join(quote_identifier(key) for key in keys)
-        hash_sql = f"hash({key_sql})"
+        if by_hash:
+            key_parts = [f"CAST({quote_identifier(key)} AS VARCHAR)" for key in keys]
+            hash_input = key_parts[0] if len(key_parts) == 1 else f"concat_ws('|', {', '.join(key_parts)})"
+            hash_sql = f"hash({hash_input})"
+        else:
+            hash_sql = f"CAST({quote_identifier(keys[0])} AS BIGINT)"
         base = prefix or f"{subset.id}-shuffle"
         outputs = [self._next_id(base) for _ in range(partitions)]
         tasks: list[Task] = []
@@ -540,17 +547,25 @@ class MdtpExecutor:
                 f"WHERE ({hash_sql}) % {partitions} = {bucket}"
             )
             physical, rows, size = self._materialize_on(home, source_sql)
-            if target != home:
+            output_node = target
+            if target != home and rows > 0:
                 self._copy_table(home, physical, target, physical)
-            columns = self._schema(target, physical)
-            definition = f"hash({','.join(keys)}) % {partitions} = {bucket}"
+            elif target != home:
+                # copy_table of an empty table creates no target table; keep it home
+                output_node = home
+            columns = self._schema(output_node, physical)
+            definition = (
+                f"hash({','.join(keys)}) % {partitions} = {bucket}"
+                if by_hash
+                else f"{keys[0]} % {partitions} = {bucket}"
+            )
             self._register_output(
-                outputs[bucket], subset.table, target, definition, physical, rows, size, columns
+                outputs[bucket], subset.table, output_node, definition, physical, rows, size, columns
             )
             tasks.append(
                 self._task(
                     StepKind.SHUFFLE,
-                    target,
+                    output_node,
                     (subset_id,),
                     (outputs[bucket],),
                     rows_in=subset.rows,
@@ -558,7 +573,12 @@ class MdtpExecutor:
                     bytes_in=subset.bytes,
                     bytes_out=size,
                     started=started,
-                    details={"bucket": bucket, "partitions": partitions, "source_node": home},
+                    details={
+                        "bucket": bucket,
+                        "partitions": partitions,
+                        "source_node": home,
+                        "target_node": target,
+                    },
                 )
             )
         return tasks

@@ -942,7 +942,9 @@ class SqlPlanner:
                 )
                 salted_partitions: dict[int, list[str]] = {}
                 for subset_id in salted_ids:
-                    for task in self.executor.shuffle(subset_id, ["__salt"], self.partitions):
+                    for task in self.executor.shuffle(
+                        subset_id, ["__salt"], self.partitions, by_hash=False
+                    ):
                         salted_partitions.setdefault(int(task.details["bucket"]), []).append(task.outputs[0])
 
                 def join_salt_bucket(bucket: int) -> list[str]:

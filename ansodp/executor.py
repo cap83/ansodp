@@ -690,15 +690,23 @@ class Executor:
         *,
         nodes: Sequence[str] | None = None,
         prefix: str | None = None,
+        by_hash: bool = True,
     ) -> list[Task]:
         if partitions < 1:
             raise ValueError("partitions must be >= 1")
         if not keys:
             raise ValueError("shuffle needs at least one key")
+        if not by_hash and len(keys) != 1:
+            raise ValueError("value shuffle needs exactly one integer key")
         subset = self.ensure_live(subset_id)
         target_nodes = tuple(nodes) if nodes else self.nodes
+        if by_hash:
+            key_parts = [f"CAST({quote_identifier(key)} AS VARCHAR)" for key in keys]
+            hash_input = key_parts[0] if len(key_parts) == 1 else f"concat_ws('|', {', '.join(key_parts)})"
+            hash_sql = f"hash({hash_input})"
+        else:
+            hash_sql = f"CAST({quote_identifier(keys[0])} AS BIGINT)"
         key_sql = ", ".join(quote_identifier(key) for key in keys)
-        hash_sql = f"hash({key_sql})"
         step = Step(
             self._next_id("step"),
             StepKind.SHUFFLE,
@@ -718,7 +726,11 @@ class Executor:
                     f"SELECT * FROM read_parquet({_paths_sql(files)}) WHERE ({hash_sql}) % {partitions} = {bucket}",
                     path,
                 )
-                definition = f"hash({','.join(keys)}) % {partitions} = {bucket}"
+                definition = (
+                    f"hash({','.join(keys)}) % {partitions} = {bucket}"
+                    if by_hash
+                    else f"{keys[0]} % {partitions} = {bucket}"
+                )
                 self._register_output(
                     Subset(id=output, table=subset.table, node=node, definition=definition),
                     path,

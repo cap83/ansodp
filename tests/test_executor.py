@@ -246,3 +246,19 @@ def test_trace_written_for_every_task(executor):
     assert payload["kind"] == "filter"
     assert payload["state"] == "done"
     assert payload["latency_ms"] >= 0
+
+
+def test_value_shuffle_spreads_small_integer_salt_values(tmp_path):
+    executor = Executor(tmp_path, nodes=("n0", "n1"))
+    con = duckdb.connect()
+    path = executor.node_dir("n0") / "salt.parquet"
+    con.execute(
+        f"COPY (SELECT range AS i, CAST(range % 4 AS INTEGER) AS salt FROM range(4000)) "
+        f"TO '{path.as_posix()}' (FORMAT PARQUET)"
+    )
+    executor.register("s", "n0", [path], subset_id="s")
+    tasks = executor.shuffle("s", ["salt"], partitions=2, by_hash=False)
+    assert all(task.rows_out and task.rows_out > 0 for task in tasks)
+    assert sum(task.rows_out for task in tasks) == 4000
+    executor.close()
+    con.close()
