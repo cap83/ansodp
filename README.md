@@ -1,0 +1,199 @@
+# ANSODP
+
+**Agent-Native, Self-Optimizing Data Platform.**
+
+Научно-инженерный проект: **распределённый SQL-слой, в котором размещение данных
+и стратегию межнодового обмена выбирает небольшая обучаемая модель**, а не
+администратор. Опора — [`mdtpdb`](https://github.com/cap83/mdtpdb).
+
+Требование к модели — обязательное: на выходе артефакт ≤ 1 МБ, инференс только
+на CPU и ≤ 100 мкс на решение. Обучать можно на GPU, на рантайм это не влияет
+(см. ADR-011 и `VISION.md`, раздел 6.1).
+
+Читать по порядку:
+
+1. **[VISION.md](VISION.md)** — идея, тезис, архитектура, исследовательские
+   вопросы, фазы, риски. Начинать отсюда.
+2. **[docs/DECISIONS.md](docs/DECISIONS.md)** — что уже решено и почему (ADR).
+3. **[docs/PLAN-phase1.md](docs/PLAN-phase1.md)** — первый эксперимент, который
+   выполняется на одной машине без кластера.
+4. **[docs/RESULTS-phase1.md](docs/RESULTS-phase1.md)** — первый прогон и его
+   разбор: что получилось и что сломалось.
+5. **[docs/RESULTS-cost.md](docs/RESULTS-cost.md)** — первая cost-модель по
+   трассам задач: датасет, бюджет, качество, выбор стратегии.
+6. **[docs/RESULTS-uber.md](docs/RESULTS-uber.md)** — прогон на реальных данных
+   TLC FHV: сгенерированные `bases`/`locations`, join-запросы и результаты.
+7. **[docs/RESULTS-mdtpdb.md](docs/RESULTS-mdtpdb.md)** — mdtpdb 0.3.2 в Docker
+   на двух машинах, загрузка FHV через Arrow Flight, запросы и результаты.
+8. **[docs/NEEDS-mdtpdb.md](docs/NEEDS-mdtpdb.md)** — список необходимых
+   доработок mdtpdb для нашей распределённой системы.
+9. **[docs/RESULTS-mdtpdb-ai.md](docs/RESULTS-mdtpdb-ai.md)** — развёртывание
+   образа `dev-ai-methods` и проверка новых Flight-методов на двух нодах.
+10. **[docs/RESULTS-uber-models.md](docs/RESULTS-uber-models.md)** — C1 и C2 на
+    реальных Uber-запросах: поправка кардинальности и cost-модель трасс задач.
+11. **[docs/RESULTS-online-cost.md](docs/RESULTS-online-cost.md)** — онлайн-выбор
+    broadcast/shuffle по cost-модели и его проверка на mdtpdb.
+12. **[docs/RESULTS-mdtp-plan.md](docs/RESULTS-mdtp-plan.md)** — исполнение
+    плана планировщика на реальных mdtpdb-нодах через Flight-исполнитель.
+
+## Что уже есть в коде
+
+| Модуль | Зачем |
+|---|---|
+| `ansodp/plan_extract.py` | достаёт пары `(оценка, факт)` из планов DuckDB в JSONL-лог |
+| `ansodp/report.py` | baseline q-error по логу — число, которое должна побить модель |
+| `ansodp/train_correction.py` | обучение поправки (LightGBM) и оценка на отложенных шаблонах |
+| `ansodp/telemetry.py` | схема лога исполнения (контракт датасета) |
+| `ansodp/metrics.py` | q-error, перцентили, сравнение |
+| `ansodp/correction.py` | поправка к оценке + интервал уверенности (conformal) |
+| `ansodp/netmodel.py` | модель канала виртуального кластера (bandwidth / rtt) |
+| `ansodp/vcluster.py` | N процессов `mdtpdb` на одной машине = N виртуальных нод |
+| `ansodp/budget.py` | бюджет рантайма модели: размер, задержка, признаки (ADR-011) |
+| `ansodp/subset.py` | данные и работа: `Subset` (на одной ноде + реплики), `Step`, `Task` (ADR-019) |
+| `ansodp/dag.py` | исполняемый план: фрагменты, обмены, валидатор DAG (ADR-012, ADR-014) |
+| `ansodp/world.py` | снимок мира: топология, ёмкость узлов, статистика таблиц и колонок, нагрузки (ADR-016, ADR-017) |
+| `ansodp/stats_refresh.py` | пересбор статистики по полям: полный скан или выборка (ADR-018) |
+| `ansodp/executor.py` | каркас пошагового исполнителя: subset'ы на виртуальных нодах, шаги filter/project/shuffle/replicate/gather/join/aggregate/sort/limit/measure_stats, трасса, отказы (ADR-020) |
+| `ansodp/planner.py` | SQL (v1) → шаги: `SELECT`, `WHERE` (pushdown/остаток после join), несколько `INNER JOIN` по равенству, `GROUP BY`/агрегаты, `ORDER BY`, `LIMIT`; правило broadcast/shuffle |
+| `ansodp/scenario.py` | перекошенный join: политики rule/shuffle/salted/adaptive, concentrated, повторы |
+| `ansodp/cost_dataset.py` | сбор трасс задач по конфигурациям сценария (датасет для cost-модели) |
+| `ansodp/train_cost.py` | обучение лёгкой CPU cost-модели по трассам, оценка и выбор стратегии |
+| `ansodp/uber_scenario.py` | реальные данные TLC FHV: генерация `bases`/`locations` из данных, join и агрегация через планировщик |
+| `ansodp/mdtpdb_client.py` | минимальный клиент mdtpdb по Arrow Flight: login, do_put, query, health, ai-methods actions |
+| `ansodp/uber_c1.py` | C1 на реальных Uber-запросах: 24 шаблона, пары оценка/факт, обученная поправка |
+| `ansodp/uber_c2.py` | C2-датасет трасс задач на реальных Uber-запросах (планировщик/исполнитель) |
+| `ansodp/cost_model.py` | загрузка C2-модели с метаданными и предсказание задержки задачи |
+| `ansodp/mdtp_uber.py` | загрузка Uber FHV в mdtpdb-ноды через Flight и проверочные SQL-запросы |
+| `ansodp/mdtp_executor.py` | исполнитель поверх mdtpdb-нод: materialize, copy_table, table_stats |
+| `ansodp/mdtp_plan.py` | запуск запроса планировщика на mdtpdb-нодах с проверкой эталона |
+| `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
+
+Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
+— только для обучения (см. `pyproject.toml`, extra `extract` и `train`).
+
+## Быстрый старт
+
+Извлечь датасет из встроенного демо-набора (офлайн, без данных не нужно):
+
+```powershell
+python -m ansodp.plan_extract --demo --out data/demo.jsonl
+python -m ansodp.report --log data/demo.jsonl
+```
+
+На реальном наборе:
+
+```powershell
+# TPC-H (первый запуск тянет расширение duckdb)
+python -m ansodp.plan_extract --tpc-h 1 --repeat 2 --out data/tpch-sf1.jsonl
+
+# то же самое, но с фиксацией снимка мира (топология, свободное место, статистика)
+python -m ansodp.plan_extract --tpc-h 1 --repeat 2 --out data/tpch-sf1.jsonl `
+    --world data/tpch-sf1.world.jsonl --cluster-nodes 5
+
+# или свой файл запросов, разделитель ';'
+python -m ansodp.plan_extract --sql-file my_queries.sql --out data/my.jsonl
+```
+
+Отчёт сразу показывает, где оценки врут: на демо-наборе join даёт p90 q-error
+в десятки тысяч, то есть ровно ту картину, ради которой всё затевается.
+
+Виртуальные ноды:
+
+```powershell
+python -m ansodp.vcluster --root . --nodes 5 --materialize
+```
+
+Создаёт `nodes/n0..n4`, у каждой свой `config/server.yaml` (свои порты, свой
+каталог, `compaction` выключен), свой `data/`. Запуск — `--start`.
+
+## Что умеет планировщик SQL (v1)
+
+`SqlPlanner` принимает таблицы как отображение «имя → список subset id» и исполняет:
+
+```python
+planner = SqlPlanner(executor, {"a": [...], "b": [...]})
+result = planner.run("SELECT a.i, b.v FROM a JOIN b ON a.k = b.k WHERE b.v < 5")
+result.rows, result.path, result.tasks
+```
+
+Поддерживается: `SELECT` обычных колонок (можно с алиасами) или `*`; цепочка
+`INNER JOIN` по равенству колонок (`AND`-цепочки допускаются), в том числе с
+`GROUP BY` и агрегатами (`count`, `sum`, `min`, `max`, `avg`…), в том числе без
+`GROUP BY`; `WHERE` — предикаты по одной таблице проталкиваются как `filter` до
+join'а, предикаты с несколькими таблицами применяются после; `ORDER BY` по
+выходным колонкам и `LIMIT`. При совпадении имён колонок в join'е правая
+колонка получает имя `<alias>__<column>` (и для `SELECT *` тоже).
+
+Отклоняется с `UnsupportedQueryError`: `HAVING`, `DISTINCT`, outer-join,
+не-равенство, self-join, выражения в `SELECT` (кроме агрегатов), подзапросы.
+
+Перекошенный сценарий:
+
+```powershell
+python -m ansodp.scenario --root data/scenario --rows 200000 --parts 4
+```
+
+Он строит таблицу с горячим ключом (половина строк) и маленький справочник,
+прогоняет один join при четырёх политиках обмена — `rule` (broadcast меньшей
+стороны), `shuffle` (принудительный hash-shuffle), `salted` (измеряется
+статистика ключа, соль ×4 применяется принудительно при перекосе) и `adaptive`
+(статистика измеряется, соль включается, только если оценка выигрыша от
+балансировки выше цены переписывания) — и печатает время, число задач и
+перемещённые байты. На одной машине время шумное; значимая разница здесь —
+объём перемещённых данных и состав задач. Флаг `--concentrated` кладёт все
+горячие строки на одну ноду, `--runs` и `--warmup` задают число измерений и
+прогрев (время — медиана), `--parallel` включает пул потоков (у каждого потока
+своё соединение DuckDB; задачи над разными subset'ами идут параллельно).
+
+Выбор exchange — детерминированное правило: меньшая сторона не больше
+`broadcast_max_rows` → реплицируется на ноды большей; иначе обе стороны
+hash-shuffle в `partitions` партиций. Результат собирается на координаторе
+(по умолчанию первая нода). Это baseline, который потом заменит обучаемая
+политика.
+
+## Реальные данные (Uber FHV)
+
+На машине с данными TLC FHV:
+
+```powershell
+python -m ansodp.uber_scenario --data-dir /srv/data/fhv `
+    --months 2019-02,2019-03,2019-04 --work data/uber `
+    --strategies rule,shuffle --queries single,two
+```
+
+Модуль берёт реальные месячные parquet-файлы, генерирует из значений данных две
+маленькие таблицы (`bases` по `dispatching_base_num` и `locations` по
+`PUlocationID`), раскладывает файлы по виртуальным нодам и выполняет два
+агрегирующих join-запроса, сверяя результат с прямым запросом DuckDB.
+
+## Тесты
+
+```powershell
+python -m pytest -q
+```
+
+Если pytest падает с `No usable temporary directory` — процесс не может писать в
+системный `%TEMP%` (бывает под песочницей). Лечится указанием каталога:
+
+```powershell
+$env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
+```
+
+## Известные пробелы
+
+- **DuckDB не даёт оценку кардинальности для агрегатов** в `EXPLAIN (FORMAT JSON)`:
+  у `PERFECT_HASH_GROUP_BY` нет `Estimated Cardinality`, поэтому такие операторы
+  попадают в лог с `est_rows = null` и в обучение не идут. Обходной путь —
+  наследовать оценку от родителя, но это шум в метках; решение отложено до P1.
+- **Число строк в логе меньше числа операторов** по той же причине.
+- Кластер проверен частично: генерация конфигов обкатана на настоящем
+  `config/server.yaml` из `mdtpdb`, и **один узел запускается** (порт PostgreSQL
+  открывается примерно за 2 секунды, `data/` создаётся). Одновременный запуск
+  пяти нод и межнодовый Flight-обмен ещё не проверялись.
+- Метрики абсолютного ускорения на одной машине недоказуемы — см. раздел
+  «Виртуальные ноды» в VISION.
+
+## Статус
+
+Фаза **P0** (телеметрия) — код есть, датасет собирается.
+Фаза **P1** (обученная поправка) — не начата, план готов в `docs/PLAN-phase1.md`.

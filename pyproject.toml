@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ansodp"
+version = "0.0.1"
+description = "ANSODP: agent-native, self-optimizing data platform — learned physical design for a distributed SQL layer on top of mdtpdb"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+# Only the plan extractor and the virtual cluster talk to DuckDB/mdtpdb.
+extract = ["duckdb>=1.5"]
+planner = ["duckdb>=1.5", "sqlglot>=25"]
+train = ["lightgbm>=4.0", "numpy>=1.26", "pandas>=2.0"]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+include = ["ansodp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
