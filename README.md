@@ -210,8 +210,9 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   выбирает соль только по дисбалансу, без оценки её стоимости
   (см. `docs/RESULTS-skew-big.md`).
 - 10-нодовая эмуляция с неоднородной сетью показывает crossover broadcast vs
-  shuffle при большой правой таблице, но `SqlPlanner` пока не использует
-  `NetworkModel` в выборе стратегии (см. `docs/RESULTS-net-emulation.md`).
+  shuffle при большой правой таблице. `SqlPlanner` уже умеет учитывать
+  `NetworkModel` в выборе стратегии (при наличии cost-модели), но C2 пока не
+  обучена на сетевых профилях и 10–100 нодах (см. `docs/RESULTS-net-emulation.md`).
 
 ## Статус
 

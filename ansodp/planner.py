@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .executor import Executor
+from .netmodel import NetworkModel
 from .subset import StepKind, Task
 from .world import quote_identifier
 
@@ -69,6 +70,7 @@ class SqlPlanner:
         salt_min_gain: float = 0.1,
         dialect: str = "duckdb",
         cost_model: Any | None = None,
+        network_model: NetworkModel | None = None,
     ) -> None:
         if salt_factor < 1:
             raise ValueError("salt_factor must be >= 1")
@@ -87,6 +89,7 @@ class SqlPlanner:
         self.measure_skew = measure_skew
         self.dialect = dialect
         self.cost_model = cost_model
+        self.network_model = network_model
         self.decisions: list[dict[str, Any]] = []
         self.salt_decisions: list[dict[str, Any]] = []
 
@@ -606,6 +609,20 @@ class SqlPlanner:
             return "broadcast_left" if left_rows <= right_rows else "broadcast_right"
         return "shuffle"
 
+    def _network_cost_ms(self, tasks: Sequence[dict[str, Any]]) -> float:
+        """Network transfer estimate for candidate exchange tasks (ADR-007)."""
+        if self.network_model is None:
+            return 0.0
+        total_ms = 0.0
+        for task in tasks:
+            source = task.get("source")
+            target = task.get("target")
+            nbytes = task.get("bytes_in")
+            if not source or not target or source == target or nbytes is None:
+                continue
+            total_ms += float(self.network_model.transfer_ms(nbytes, source, target))
+        return total_ms
+
     def _task_descriptors(
         self,
         left_ids: Sequence[str],
@@ -638,6 +655,8 @@ class SqlPlanner:
                                 "rows_in": item.rows,
                                 "bytes_in": item.bytes,
                                 "n_inputs": 1,
+                                "source": item.node,
+                                "target": node,
                             }
                         )
             by_node: dict[str, list[str]] = {}
@@ -653,25 +672,38 @@ class SqlPlanner:
                         "rows_in": small_rows + sum((item.rows or 0) for item in big),
                         "bytes_in": small_bytes + sum((item.bytes or 0) for item in big),
                         "n_inputs": len(ids) + len(big_node_ids),
+                        "node": node,
                     }
                 )
             candidates[f"broadcast_{side}"] = tasks
 
         tasks = []
         all_subsets = [self.executor.subset(subset_id) for subset_id in (*left_ids, *right_ids)]
+        target_nodes = self.executor.nodes
         for item in all_subsets:
-            tasks.append(
-                {"kind": "shuffle", "rows_in": item.rows, "bytes_in": item.bytes, "n_inputs": 1}
-            )
+            for bucket in range(self.partitions):
+                target = target_nodes[bucket % len(target_nodes)]
+                tasks.append(
+                    {
+                        "kind": "shuffle",
+                        "rows_in": (item.rows / self.partitions) if item.rows is not None else None,
+                        "bytes_in": (item.bytes / self.partitions) if item.bytes is not None else None,
+                        "n_inputs": 1,
+                        "source": item.node,
+                        "target": target,
+                    }
+                )
         total_rows = sum((item.rows or 0) for item in all_subsets)
         total_bytes = sum((item.bytes or 0) for item in all_subsets)
-        for _ in range(self.partitions):
+        for bucket in range(self.partitions):
+            node = target_nodes[bucket % len(target_nodes)]
             tasks.append(
                 {
                     "kind": "join",
                     "rows_in": total_rows / self.partitions,
                     "bytes_in": total_bytes / self.partitions,
                     "n_inputs": len(left_ids) + len(right_ids),
+                    "node": node,
                 }
             )
         candidates["shuffle"] = tasks
@@ -699,8 +731,10 @@ class SqlPlanner:
             candidates = self._task_descriptors(left_ids, right_ids, left_rows, right_rows)
             parallel = self.executor.max_workers > 1
             nodes = len(self.executor.nodes)
-            predicted = {
-                name: sum(
+            predicted_compute: dict[str, float] = {}
+            predicted_network: dict[str, float] = {}
+            for name, tasks in candidates.items():
+                predicted_compute[name] = sum(
                     float(
                         self.cost_model.predict_task(
                             str(task["kind"]),
@@ -713,14 +747,20 @@ class SqlPlanner:
                     )
                     for task in tasks
                 )
-                for name, tasks in candidates.items()
+                predicted_network[name] = self._network_cost_ms(tasks)
+            predicted_total = {
+                name: predicted_compute[name] + predicted_network[name]
+                for name in candidates
             }
-            chosen = min(predicted, key=predicted.get)
+            chosen = min(predicted_total, key=predicted_total.get)
             decision.update(
                 {
                     "chosen": chosen,
                     "source": "cost_model",
-                    "predicted_ms": predicted,
+                    "predicted_ms": predicted_compute,
+                    "predicted_network_ms": predicted_network,
+                    "predicted_total_ms": predicted_total,
+                    "used_network": self.network_model is not None,
                 }
             )
             self.decisions.append(decision)

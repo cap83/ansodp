@@ -18,6 +18,7 @@ from pathlib import Path
 from .cost_model import TaskCostModel
 from .executor import ExecutorError
 from .mdtp_executor import MdtpExecutor
+from .netmodel import Link, NetworkModel
 from .planner import SqlPlanner
 from .uber_scenario import _month_bounds, build_dimensions, queries, reference_rows
 
@@ -52,10 +53,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skew-threshold", type=float, default=0.4)
     parser.add_argument("--salt-min-gain", type=float, default=0.1)
     parser.add_argument("--model", default=None, help="optional C2 model path (with .meta.json)")
+    parser.add_argument(
+        "--link-bandwidth-gbps", type=float, default=None,
+        help="optional uniform link bandwidth for NetworkModel (requires --model)",
+    )
+    parser.add_argument(
+        "--link-rtt-ms", type=float, default=None,
+        help="optional uniform link RTT for NetworkModel (requires --model)",
+    )
     parser.add_argument("--verify", action="store_true", help="compare with a local DuckDB reference")
     args = parser.parse_args(argv)
 
     nodes = parse_nodes(args.nodes)
+    network_model = None
+    if args.link_bandwidth_gbps is not None or args.link_rtt_ms is not None:
+        network_model = NetworkModel(
+            default=Link(
+                bandwidth_gbps=args.link_bandwidth_gbps if args.link_bandwidth_gbps is not None else 10.0,
+                rtt_ms=args.link_rtt_ms if args.link_rtt_ms is not None else 0.2,
+            )
+        )
     work = Path(args.work)
     executor = MdtpExecutor(
         nodes,
@@ -97,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             measure_skew=args.measure_skew,
             salt_min_gain=args.salt_min_gain,
             cost_model=cost_model,
+            network_model=network_model,
         )
         started = time.perf_counter()
         result = planner.run(sql)

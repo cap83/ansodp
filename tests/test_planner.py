@@ -383,3 +383,54 @@ def test_cost_model_failure_falls_back_to_rule(setup):
     assert result.rows == 1000
     assert planner.decisions[-1]["source"] == "rule_fallback"
     assert planner.decisions[-1]["chosen"].startswith("broadcast")
+
+
+class _KindCost:
+    def predict_task(self, kind, rows_in, bytes_in, *, parallel=False, nodes=1, n_inputs=1):
+        return {"join": 1.0, "replicate": 0.0, "shuffle": 10.0}.get(kind, 0.0)
+
+
+class _SlowSourceNetwork:
+    def transfer_ms(self, nbytes, src="", dst=""):
+        return 1000.0 if src == "n9" and src != dst else 0.0
+
+
+def test_network_model_can_flip_join_choice(tmp_path):
+    nodes = tuple(f"n{i}" for i in range(10))
+    executor = Executor(tmp_path, nodes=nodes)
+    con = duckdb.connect()
+    a_ids = []
+    for index in range(8):
+        path = executor.node_dir(nodes[index]) / f"a{index}.parquet"
+        con.execute(
+            f"COPY (SELECT range AS i, range % 4 AS k FROM range(800) WHERE range % 8 = {index}) "
+            f"TO '{path.as_posix()}' (FORMAT PARQUET)"
+        )
+        a_ids.append(executor.register("a", nodes[index], [path], subset_id=f"a{index}").id)
+    b_path = executor.node_dir("n9") / "b0.parquet"
+    con.execute(
+        f"COPY (SELECT range AS k, range % 3 AS v FROM range(50)) TO '{b_path.as_posix()}' (FORMAT PARQUET)"
+    )
+    b_id = executor.register("b", "n9", [b_path], subset_id="b0").id
+    tables = {"a": a_ids, "b": [b_id]}
+    left_rows = sum(executor.subset(item).rows for item in a_ids)
+
+    without = SqlPlanner(
+        executor, tables, broadcast_max_rows=100, partitions=3, cost_model=_KindCost()
+    )
+    assert without._choose_join_strategy(a_ids, [b_id], left_rows, 50) == "broadcast_right"
+
+    with_network = SqlPlanner(
+        executor,
+        tables,
+        broadcast_max_rows=100,
+        partitions=3,
+        cost_model=_KindCost(),
+        network_model=_SlowSourceNetwork(),
+    )
+    assert with_network._choose_join_strategy(a_ids, [b_id], left_rows, 50) == "shuffle"
+    decision = with_network.decisions[-1]
+    assert decision["used_network"] is True
+    assert decision["predicted_network_ms"]["broadcast_right"] > decision["predicted_network_ms"]["shuffle"]
+    executor.close()
+    con.close()
