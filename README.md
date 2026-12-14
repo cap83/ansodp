@@ -37,6 +37,8 @@
     плана планировщика на реальных mdtpdb-нодах через Flight-исполнитель.
 13. **[docs/RESULTS-skew-real.md](docs/RESULTS-skew-real.md)** — проверка соли
     на реальном перекосе FHV: broadcast / shuffle / salted / adaptive.
+14. **[docs/RESULTS-skew-big.md](docs/RESULTS-skew-big.md)** — стресс-тест на
+    35,7 млн строк: перекос кладёт 95% данных в один бакет.
 
 ## Что уже есть в коде
 
@@ -68,6 +70,7 @@
 | `ansodp/mdtp_uber.py` | загрузка Uber FHV в mdtpdb-ноды через Flight и проверочные SQL-запросы |
 | `ansodp/mdtp_executor.py` | исполнитель поверх mdtpdb-нод: materialize, copy_table, table_stats |
 | `ansodp/mdtp_plan.py` | запуск запроса планировщика на mdtpdb-нодах с проверкой эталона |
+| `ansodp/mdtp_skew.py` | генерация большого перекошенного `skew_facts` и сравнение стратегий на mdtpdb |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
@@ -199,6 +202,10 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   (23 млн строк) не проверялся.
 - Синтетические salted/adaptive-прогоны собраны до исправления разбиения соли
   (см. `docs/RESULTS-skew-real.md`); датасет и cost-модель стоит пересобрать.
+- На стресс-датасете 35,7 млн строк shuffle кладёт 95% строк в один бакет;
+  соль балансирует бакеты, но в прототипе сильно дороже broadcast, а adaptive
+  выбирает соль только по дисбалансу, без оценки её стоимости
+  (см. `docs/RESULTS-skew-big.md`).
 
 ## Статус
 
