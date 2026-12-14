@@ -35,6 +35,8 @@
     broadcast/shuffle по cost-модели и его проверка на mdtpdb.
 12. **[docs/RESULTS-mdtp-plan.md](docs/RESULTS-mdtp-plan.md)** — исполнение
     плана планировщика на реальных mdtpdb-нодах через Flight-исполнитель.
+13. **[docs/RESULTS-skew-real.md](docs/RESULTS-skew-real.md)** — проверка соли
+    на реальном перекосе FHV: broadcast / shuffle / salted / adaptive.
 
 ## Что уже есть в коде
 
@@ -195,6 +197,8 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   пошаговой материализации и gather.
 - В реальных прогонах участвовали 3 месяца FHV (5,1 млн строк); 2019-01
   (23 млн строк) не проверялся.
+- Синтетические salted/adaptive-прогоны собраны до исправления разбиения соли
+  (см. `docs/RESULTS-skew-real.md`); датасет и cost-модель стоит пересобрать.
 
 ## Статус
 
