@@ -95,7 +95,6 @@ def _planner(
         "coordinator": executor.nodes[0],
         "partitions": len(executor.nodes),
         "skew_threshold": skew_threshold,
-        "salt_min_gain": salt_min_gain,
     }
     if mode == "broadcast":
         return SqlPlanner(
