@@ -39,6 +39,8 @@
     на реальном перекосе FHV: broadcast / shuffle / salted / adaptive.
 14. **[docs/RESULTS-skew-big.md](docs/RESULTS-skew-big.md)** — стресс-тест на
     35,7 млн строк: перекос кладёт 95% данных в один бакет.
+15. **[docs/RESULTS-net-emulation.md](docs/RESULTS-net-emulation.md)** — 10
+    виртуальных нод с разной сетью: где broadcast проигрывает shuffle.
 
 ## Что уже есть в коде
 
@@ -71,6 +73,7 @@
 | `ansodp/mdtp_executor.py` | исполнитель поверх mdtpdb-нод: materialize, copy_table, table_stats |
 | `ansodp/mdtp_plan.py` | запуск запроса планировщика на mdtpdb-нодах с проверкой эталона |
 | `ansodp/mdtp_skew.py` | генерация большого перекошенного `skew_facts` и сравнение стратегий на mdtpdb |
+| `ansodp/net_experiment.py` | 10-нодовая эмуляция с разными профилями сети и оценкой сетевой стоимости обменов |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
@@ -206,6 +209,9 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   соль балансирует бакеты, но в прототипе сильно дороже broadcast, а adaptive
   выбирает соль только по дисбалансу, без оценки её стоимости
   (см. `docs/RESULTS-skew-big.md`).
+- 10-нодовая эмуляция с неоднородной сетью показывает crossover broadcast vs
+  shuffle при большой правой таблице, но `SqlPlanner` пока не использует
+  `NetworkModel` в выборе стратегии (см. `docs/RESULTS-net-emulation.md`).
 
 ## Статус
 
