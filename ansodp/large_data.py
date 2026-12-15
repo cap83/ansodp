@@ -218,7 +218,7 @@ def benchmark_stats(
     out_path = Path(out) if out is not None else None
     stats_bytes = None
     if out_path is not None:
-        active = sketch_catalog if with_sketches else base_catalog
+        active = sketch_catalog if (with_hll or with_bloom) else base_catalog
         active.write_jsonl(out_path)
         stats_bytes = out_path.stat().st_size
     return {

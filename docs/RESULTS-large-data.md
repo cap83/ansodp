@@ -38,6 +38,18 @@
 | HLL sample 10% | 239.0 | 1 771.5 | 1 532.5 | 24 HLL | 138 KB |
 | Bloom full | 233.5 | 23 624.9 | 23 391.4 | 24 Bloom | 9.18 MB |
 
+На 50M × 5M, 64 блока (локально `data/large_50m_64b`, ~230 MB):
+
+| режим | base, мс | sketch, мс | extra, мс | records | stats.jsonl |
+|---|---:|---:|---:|---:|---:|
+| base, sketch limit 100k | 2 024.9 | — | — | — | 56.6 KB |
+| HLL sample 10%, limit 100k | 1 995.0 | 17 890.5 | 15 895.5 | 192 HLL | 1.11 MB |
+
+Текущий Executor + planner на 50M (64 блока, 1 поток DuckDB): direct DuckDB
+~2 239 мс, наш план ~16 377 мс, 3 задачи, значения совпали; overhead ~7.3×.
+Полный Bloom/HLL на 50M не запускался — по масштабированию это уже сотни
+секунд и десятки мегабайт sidecar.
+
 Наборы 500k и 5M (sketch limit 100k) — в `data/large_500k_8b` и
 `data/large_5m_8b`; вариант с полным high-NDV Bloom/HLL — в
 `data/large_5m_8b_fullsketch`. Эти данные локальные и в репозиторий не входят.
@@ -90,7 +102,9 @@ python -m ansodp.stats_jobs \
 - при бюджете 5 с выполнены все 24 jobs; записи привязаны к `snapshot_id`;
 - текущий `Executor` + planner на 5M (8 блоков, 1 поток DuckDB): direct
   DuckDB — ~285 мс, наш план — ~2 344 мс, 3 задачи, результат совпал;
-  это ~8× overhead пошаговой материализации на больших данных.
+  это ~8× overhead пошаговой материализации.
+- на 50M (64 блока) — direct ~2 239 мс, наш план ~16 377 мс, overhead ~7.3×;
+  результат также совпал.
 
 Манифест и задачи статистики — фундамент для фонового data-management
 контура (ADR-022); сам layout-менеджер и вторая модель пока не реализованы.
@@ -106,6 +120,12 @@ python -m ansodp.large_data --work data/large_5m_8b \
 python -m ansodp.large_data --work data/large_5m_8b_fullsketch \
   --facts-rows 5000000 --dim-rows 500000 --blocks 8 \
   --hot-fraction 0.9 --sketch-limit 1000000
+
+# 50M × 5M, 64 блока, с манифестом
+python -m ansodp.large_data --work data/large_50m_64b \
+  --facts-rows 50000000 --dim-rows 5000000 --blocks 64 \
+  --hot-fraction 0.9 --generate-only \
+  --manifest-dir data/large_50m_64b/manifest
 ```
 
 Снимки, бюджетный сбор и planner-benchmark:
