@@ -34,18 +34,19 @@ parquet-файлы; прямой DuckDB выполняет запрос одни
 
 ## Single-node C2
 
-Собраны трассы одного узла: 24 сценария (facts 20k/100k/300k, dim 5k/50k,
-hot 0.3/0.9, DuckDB threads 1/2), 48 прогонов, 144 задачи. В признаки добавлены
-`threads` и `workers`, `nodes=1`; сетевые признаки не используются.
+Собраны трассы одного узла: 48 сценариев (facts 20k/100k/300k, dim 5k/50k,
+hot 0.3/0.9, DuckDB threads 1/2, memory 256/1024 MB), 96 прогонов, 288 задач.
+В признаки добавлены `threads`, `workers` и `memory_mb`; `nodes=1`; сетевые
+признаки не используются.
 
-- holdout (6 сценариев): q-error median **1.14**, p90 **1.37**, p99 **1.50**;
-- baseline: median 2.34, p90 3.08;
-- модель 155 347 байт, reload diff 0, инференс медиана 71.9 мкс, бюджет OK;
+- holdout (12 сценариев): q-error median **1.06**, p90 **1.16**, p99 **1.36**;
+- baseline: median 2.09, p90 3.47;
+- модель 266 629 байт, reload diff 0, инференс медиана 70.4 мкс, бюджет OK;
 - kinds в датасете: 3 (join/gather/aggregate).
 
-Данные маленькие (144 задачи), поэтому это стартовая модель, а не финальное
+Данные небольшие (288 задач), поэтому это стартовая модель, а не финальное
 качество. Задача выбора стратегии здесь тривиальна (все записи — `single`);
-следующие итерации должны добавить block-level варианты и память/размер блока.
+block-level признаки и блочный executor — следующие итерации.
 
 ## Sidecar-статистики
 
@@ -55,13 +56,19 @@ hot 0.3/0.9, DuckDB threads 1/2), 48 прогонов, 144 задачи. В пр
 - rows, null_count, ndv;
 - top-k значения;
 - min/max;
-- sample_fraction.
+- sample_fraction;
+- опционально `bloom` и `hll` (base64-сериализованные `BloomFilter` и
+  `HyperLogLog` из `ansodp.sketches`).
 
-`attach_to_executor` подставляет эти `ColumnStats` в subset'ы; планировщик
-использует top-k для детекта перекоса без обязательного `measure_stats`.
-Тест показывает, что с предзагруженной статистикой salt срабатывает при
-`measure_skew=False`. Bloom/HLL и использование min/max/histogram для
-pruning — следующий шаг.
+Bloom/HLL строятся по DISTINCT-значениям (полный скан, при `with_sketches=True`);
+sketch'и переносятся в `ColumnStats.bloom/hll`. `attach_to_executor` подставляет
+статистику в subset'ы; планировщик использует top-k для детекта перекоса без
+обязательного `measure_stats`. Тест показывает, что с предзагруженной
+статистикой salt срабатывает при `measure_skew=False`.
+
+Использование Bloom/HLL в самих операторах (semi-join reduction, pruning
+блоков, оценка NDV join-ключей) пока не подключено — это следующий шаг после
+block-level executor'а.
 
 ## Воспроизведение
 
@@ -76,3 +83,6 @@ python -m ansodp.single_node_dataset \
 python -m ansodp.train_cost \
   --data data/single_node_tasks.jsonl --out data/single_node_cost.txt
 ```
+
+`single_node_dataset` по умолчанию использует `--threads 1,2` и
+`--memory 256,1024`.

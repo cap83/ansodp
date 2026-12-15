@@ -84,6 +84,7 @@ class Executor:
         nodes: Sequence[str] = ("n0", "n1", "n2"),
         max_workers: int = 1,
         duckdb_threads: int | None = None,
+        duckdb_memory_limit_mb: int | None = None,
     ) -> None:
         if not nodes:
             raise ValueError("need at least one node")
@@ -91,10 +92,13 @@ class Executor:
             raise ValueError("max_workers must be >= 1")
         if duckdb_threads is not None and duckdb_threads < 1:
             raise ValueError("duckdb_threads must be >= 1")
+        if duckdb_memory_limit_mb is not None and duckdb_memory_limit_mb < 1:
+            raise ValueError("duckdb_memory_limit_mb must be >= 1")
         self.root = Path(root)
         self.nodes = tuple(nodes)
         self.max_workers = max_workers
         self.duckdb_threads = duckdb_threads
+        self.duckdb_memory_limit_mb = duckdb_memory_limit_mb
         self._node_dirs = {name: self.root / "nodes" / name for name in self.nodes}
         for directory in self._node_dirs.values():
             directory.mkdir(parents=True, exist_ok=True)
@@ -178,6 +182,10 @@ class Executor:
             connection = duckdb.connect()
             if self.duckdb_threads is not None:
                 connection.execute(f"SET threads = {int(self.duckdb_threads)}")
+            if self.duckdb_memory_limit_mb is not None:
+                connection.execute(
+                    f"SET memory_limit = '{int(self.duckdb_memory_limit_mb)}MB'"
+                )
             self._local.connection = connection
             with self._lock:
                 self._connections.append(connection)

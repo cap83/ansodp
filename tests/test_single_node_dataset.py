@@ -12,6 +12,7 @@ def test_collect_single_node_dataset_has_single_node_features(tmp_path):
         dim_rows_values=(200,),
         hot_values=(0.9,),
         threads_values=(1,),
+        memory_values=(256,),
         repeats=1,
     )
     assert summary["runs"] == 1
@@ -20,4 +21,5 @@ def test_collect_single_node_dataset_has_single_node_features(tmp_path):
     assert all(record["nodes"] == 1 for record in records)
     assert all(record["threads"] == 1 for record in records)
     assert all(record["workers"] == 1 for record in records)
+    assert all(record["memory_mb"] == 256 for record in records)
     assert all(record["task"]["state"] == "done" for record in records)

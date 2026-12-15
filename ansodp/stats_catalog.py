@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from .sketches import BloomFilter, HyperLogLog
 from .world import ColumnStats, quote_identifier
 
 _HEAVY_HITTER_NDV_LIMIT = 1000
@@ -30,6 +31,8 @@ class ColumnDistribution:
     min_value: str | None = None
     max_value: str | None = None
     sample_fraction: float | None = None
+    hll: str | None = None
+    bloom: str | None = None
 
 
 def measure_distributions(
@@ -42,6 +45,9 @@ def measure_distributions(
     columns: Sequence[str] | None = None,
     top_k: int = 3,
     sample_fraction: float | None = None,
+    with_sketches: bool = False,
+    sketch_distinct_limit: int = 100_000,
+    sketch_precision: int = 12,
 ) -> tuple[ColumnDistribution, ...]:
     """Measure per-column distributions over a DuckDB table expression."""
     if sample_fraction is not None and not (0 < sample_fraction <= 1):
@@ -78,6 +84,22 @@ def measure_distributions(
                 for value, count in value_rows
                 if value is not None
             ]
+        hll = None
+        bloom = None
+        if (
+            with_sketches
+            and not sampled
+            and ndv is not None
+            and 0 < int(ndv) <= sketch_distinct_limit
+        ):
+            distinct_values = [
+                str(row[0])
+                for row in con.execute(
+                    f"SELECT DISTINCT {quoted} FROM {source} WHERE {quoted} IS NOT NULL"
+                ).fetchall()
+            ]
+            hll = HyperLogLog.from_values(distinct_values, precision=sketch_precision).to_base64()
+            bloom = BloomFilter.from_values(distinct_values).to_base64()
         records.append(
             ColumnDistribution(
                 table=table,
@@ -91,6 +113,8 @@ def measure_distributions(
                 min_value=str(min_value) if min_value is not None else None,
                 max_value=str(max_value) if max_value is not None else None,
                 sample_fraction=sample_fraction,
+                hll=hll,
+                bloom=bloom,
             )
         )
     return tuple(records)
@@ -117,7 +141,13 @@ class StatsCatalog:
 
     def to_column_stats(self, subset: str) -> tuple[ColumnStats, ...]:
         return tuple(
-            ColumnStats(name=record.column, ndv=record.ndv, top_values=record.top_values)
+            ColumnStats(
+                name=record.column,
+                ndv=record.ndv,
+                top_values=record.top_values,
+                bloom=record.bloom,
+                hll=record.hll,
+            )
             for record in self.for_subset(subset)
         )
 

@@ -79,6 +79,7 @@
 | `ansodp/single_node.py` | single-node бенчмарк direct DuckDB vs наш planner, с `duckdb_threads` |
 | `ansodp/single_node_dataset.py` | сбор single-node трасс задач с признаками threads/workers |
 | `ansodp/stats_catalog.py` | sidecar-статистики (NDV/top-k/min-max/null-count) вне parquet |
+| `ansodp/sketches.py` | сериализуемые BloomFilter и HyperLogLog для sidecar-статистик |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`

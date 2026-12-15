@@ -46,6 +46,7 @@ def _features(record: dict[str, Any], kinds: list[str], names: list[str]) -> lis
         "n_inputs": float(len(task.get("inputs") or ())),
         "threads": float(record["threads"]) if record.get("threads") is not None else 1.0,
         "workers": float(record["workers"]) if record.get("workers") is not None else 1.0,
+        "memory_mb": float(record["memory_mb"]) if record.get("memory_mb") is not None else 0.0,
     }
     kind = str(task.get("kind") or "?")
     for name in kinds:
@@ -84,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     kinds = _kinds(records)
     names = [
         "rows_in", "bytes_in", "has_rows_in", "has_bytes_in",
-        "parallel", "nodes", "n_inputs", "threads", "workers",
+        "parallel", "nodes", "n_inputs", "threads", "workers", "memory_mb",
     ]
     names += [f"kind_{kind}" for kind in kinds]
 

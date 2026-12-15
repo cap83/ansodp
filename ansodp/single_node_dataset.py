@@ -35,6 +35,7 @@ def collect_single_node_dataset(
     dim_rows_values: Sequence[int] = (5_000, 50_000),
     hot_values: Sequence[float] = (0.3, 0.9),
     threads_values: Sequence[int] = (1, 2),
+    memory_values: Sequence[int | None] = (256, 1024),
     repeats: int = 2,
     workers: int = 1,
 ) -> dict[str, Any]:
@@ -46,12 +47,13 @@ def collect_single_node_dataset(
     scenarios = 0
     runs = 0
     with out_path.open("w", encoding="utf-8", newline="\n") as handle:
-        for scenario_index, (facts_rows, dim_rows, hot, threads) in enumerate(
-            (f, d, h, t)
+        for scenario_index, (facts_rows, dim_rows, hot, threads, memory) in enumerate(
+            (f, d, h, t, m)
             for f in facts_rows_values
             for d in dim_rows_values
             for h in hot_values
             for t in threads_values
+            for m in memory_values
         ):
             data = generate_data(
                 work / f"data-{scenario_index}",
@@ -67,6 +69,7 @@ def collect_single_node_dataset(
                     nodes=("n0",),
                     max_workers=workers,
                     duckdb_threads=threads,
+                    duckdb_memory_limit_mb=memory,
                 )
                 try:
                     facts_id = executor.register(
@@ -83,8 +86,10 @@ def collect_single_node_dataset(
                     started = time.perf_counter()
                     result = planner.run(QUERY)
                     wall_ms = (time.perf_counter() - started) * 1000.0
+                    memory_label = str(memory) if memory is not None else "none"
                     config_id = (
-                        f"single_f{facts_rows}_d{dim_rows}_h{hot}_t{threads}_r{repeat}"
+                        f"single_f{facts_rows}_d{dim_rows}_h{hot}_t{threads}"
+                        f"_m{memory_label}_r{repeat}"
                     )
                     for task in result.tasks:
                         record = {
@@ -98,6 +103,7 @@ def collect_single_node_dataset(
                             "nodes": 1,
                             "threads": threads,
                             "workers": workers,
+                            "memory_mb": memory,
                             "repeat": repeat,
                             "run_wall_ms": wall_ms,
                             "task": _task_dict(task),
@@ -123,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dim-rows", default="5000,50000")
     parser.add_argument("--hot", default="0.3,0.9")
     parser.add_argument("--threads", default="1,2")
+    parser.add_argument("--memory", default="256,1024")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
@@ -133,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         dim_rows_values=[int(value) for value in args.dim_rows.split(",")],
         hot_values=[float(value) for value in args.hot.split(",")],
         threads_values=[int(value) for value in args.threads.split(",")],
+        memory_values=[int(value) for value in args.memory.split(",")],
         repeats=args.repeats,
         workers=args.workers,
     )

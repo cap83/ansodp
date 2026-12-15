@@ -76,6 +76,7 @@ def collect_stats(data: dict[str, Any]) -> StatsCatalog:
                 subset="facts-0",
                 node="n0",
                 columns=["i", "k"],
+                with_sketches=True,
             )
         )
         records.extend(
@@ -86,6 +87,7 @@ def collect_stats(data: dict[str, Any]) -> StatsCatalog:
                 subset="dim-0",
                 node="n0",
                 columns=["k", "v"],
+                with_sketches=True,
             )
         )
     finally:

@@ -271,3 +271,15 @@ def test_duckdb_threads_can_be_forced_to_one(tmp_path):
         assert row == (1,)
     finally:
         executor.close()
+
+
+def test_duckdb_memory_limit_can_be_set(tmp_path):
+    executor = Executor(tmp_path, nodes=("n0",), duckdb_memory_limit_mb=256)
+    try:
+        value = str(
+            executor._con().execute("SELECT current_setting('memory_limit')").fetchone()[0]
+        )
+        amount = float(value.split()[0])
+        assert "MiB" in value and 0 < amount <= 256
+    finally:
+        executor.close()

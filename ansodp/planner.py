@@ -742,6 +742,9 @@ class SqlPlanner:
                 if getattr(self.cost_model, "supports_runtime_features", False):
                     kwargs["threads"] = getattr(self.executor, "duckdb_threads", None)
                     kwargs["workers"] = getattr(self.executor, "max_workers", None)
+                    kwargs["memory_mb"] = getattr(
+                        self.executor, "duckdb_memory_limit_mb", None
+                    )
                 return float(
                     self.cost_model.predict_task(
                         str(task["kind"]),
