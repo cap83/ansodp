@@ -43,6 +43,8 @@
     виртуальных нод с разной сетью: где broadcast проигрывает shuffle.
 16. **[docs/RESULTS-single-node.md](docs/RESULTS-single-node.md)** — single-node
     бенчмарк DuckDB vs наш planner, single-node C2 и sidecar-статистики.
+17. **[docs/RESULTS-large-data.md](docs/RESULTS-large-data.md)** — большие
+    синтетические данные и измерение стоимости Bloom/HLL-статистики.
 
 ## Что уже есть в коде
 
@@ -80,6 +82,7 @@
 | `ansodp/single_node_dataset.py` | сбор single-node трасс задач с признаками threads/workers |
 | `ansodp/stats_catalog.py` | sidecar-статистики (NDV/top-k/min-max/null-count) вне parquet |
 | `ansodp/sketches.py` | сериализуемые BloomFilter и HyperLogLog для sidecar-статистик |
+| `ansodp/large_data.py` | генератор больших блочных parquet-датасетов и замер стоимости статистики |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
@@ -227,6 +230,10 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
 - На single-node наш executor с пошаговой материализацией пока медленнее
   прямого DuckDB (164 против 13 мс на 500k×200k); нужен pipeline/mini-batch
   режим или меньше materialization points (см. `docs/RESULTS-single-node.md`).
+- Полный сбор Bloom/HLL на high-NDV ключах дорог: на 5M строк и лимите 1M это
+  ~32 с и ~9 MB sidecar. Нужен фоновый сбор по выбранным колонкам/блокам,
+  отдельный режим HLL (сэмплирование допустимо) и полный Bloom только там, где
+  он используется для pruning (см. `docs/RESULTS-large-data.md`).
 
 ## Статус
 

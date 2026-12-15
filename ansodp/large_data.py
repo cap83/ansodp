@@ -1,0 +1,194 @@
+"""Generate larger synthetic single-node parquet datasets and measure stats cost.
+
+The tiny single-node datasets are useful for correctness but not for learning the
+cost of statistics: on small inputs metadata overhead dominates.  This module
+writes configurable, block-sized facts files plus one dimension file and can
+measure the incremental cost of Bloom/HLL sidecar collection.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+from .stats_catalog import StatsCatalog, measure_distributions
+
+
+def generate_large_data(
+    root: str | Path,
+    *,
+    facts_rows: int = 5_000_000,
+    dim_rows: int = 500_000,
+    blocks: int = 8,
+    hot_fraction: float = 0.9,
+) -> dict[str, Any]:
+    """Write facts as ``blocks`` parquet files and a dim parquet on one node."""
+    if facts_rows < 1 or dim_rows < 1 or blocks < 1:
+        raise ValueError("facts_rows, dim_rows and blocks must be >= 1")
+    if not 0 <= hot_fraction <= 1:
+        raise ValueError("hot_fraction must be in [0, 1]")
+    import duckdb
+
+    root = Path(root)
+    if root.exists():
+        shutil.rmtree(root)
+    node = root / "nodes" / "n0"
+    node.mkdir(parents=True, exist_ok=True)
+    block_rows = max(1, math.ceil(facts_rows / blocks))
+    hot_rows = int(facts_rows * hot_fraction)
+    con = duckdb.connect()
+    try:
+        facts_paths: list[Path] = []
+        for block in range(blocks):
+            start = block * block_rows
+            end = min(facts_rows, start + block_rows)
+            if start >= end:
+                break
+            path = node / f"facts-{block}.parquet"
+            query = (
+                "SELECT range AS i, "
+                f"CASE WHEN range < {hot_rows} THEN 0 ELSE range % {dim_rows} END AS k, "
+                "range % 7 AS v "
+                f"FROM range({start}, {end})"
+            )
+            con.execute(f"COPY ({query}) TO '{path.as_posix()}' (FORMAT PARQUET)")
+            facts_paths.append(path)
+        dim_path = node / "dim.parquet"
+        con.execute(
+            f"COPY (SELECT range AS k, range % 7 AS v FROM range({dim_rows})) "
+            f"TO '{dim_path.as_posix()}' (FORMAT PARQUET)"
+        )
+    finally:
+        con.close()
+    return {
+        "facts_paths": facts_paths,
+        "dim": dim_path,
+        "facts_rows": facts_rows,
+        "dim_rows": dim_rows,
+        "blocks": len(facts_paths),
+        "hot_fraction": hot_fraction,
+        "node_root": node,
+    }
+
+
+def benchmark_stats(
+    data: dict[str, Any],
+    *,
+    out: str | Path | None = None,
+    columns: Sequence[str] = ("i", "k", "v"),
+    sketch_distinct_limit: int = 100_000,
+    with_sketches: bool = True,
+) -> dict[str, Any]:
+    """Measure base vs Bloom/HLL-inclusive stats collection over facts blocks."""
+    import duckdb
+
+    con = duckdb.connect()
+    base_catalog = StatsCatalog()
+    sketch_catalog = StatsCatalog()
+    base_ms = 0.0
+    sketch_ms = 0.0
+    sketch_records = 0
+    try:
+        for index, path in enumerate(data["facts_paths"]):
+            source = f"read_parquet('{path.as_posix()}')"
+            started = time.perf_counter()
+            base_records = measure_distributions(
+                con,
+                source,
+                table="facts",
+                subset=f"facts-{index}",
+                node="n0",
+                columns=columns,
+                with_sketches=False,
+            )
+            base_ms += (time.perf_counter() - started) * 1000.0
+            for record in base_records:
+                base_catalog.add(record)
+            if with_sketches:
+                started = time.perf_counter()
+                records = measure_distributions(
+                    con,
+                    source,
+                    table="facts",
+                    subset=f"facts-{index}",
+                    node="n0",
+                    columns=columns,
+                    with_sketches=True,
+                    sketch_distinct_limit=sketch_distinct_limit,
+                )
+                sketch_ms += (time.perf_counter() - started) * 1000.0
+                for record in records:
+                    sketch_catalog.add(record)
+                    if record.bloom is not None:
+                        sketch_records += 1
+    finally:
+        con.close()
+
+    out_path = Path(out) if out is not None else None
+    stats_bytes = None
+    if out_path is not None:
+        active = sketch_catalog if with_sketches else base_catalog
+        active.write_jsonl(out_path)
+        stats_bytes = out_path.stat().st_size
+    return {
+        "facts_rows": data["facts_rows"],
+        "dim_rows": data["dim_rows"],
+        "blocks": data["blocks"],
+        "columns": list(columns),
+        "base_ms": base_ms,
+        "sketch_ms": sketch_ms,
+        "extra_ms": sketch_ms - base_ms if with_sketches else None,
+        "sketch_records": sketch_records,
+        "stats": (out_path.as_posix() if out_path is not None else None),
+        "stats_bytes": stats_bytes,
+        "with_sketches": with_sketches,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Large synthetic single-node dataset")
+    parser.add_argument("--work", default="data/large_single_node")
+    parser.add_argument("--facts-rows", type=int, default=5_000_000)
+    parser.add_argument("--dim-rows", type=int, default=500_000)
+    parser.add_argument("--blocks", type=int, default=8)
+    parser.add_argument("--hot-fraction", type=float, default=0.9)
+    parser.add_argument("--sketch-limit", type=int, default=100_000)
+    parser.add_argument("--stats-out", default=None)
+    parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--no-sketches", action="store_true")
+    args = parser.parse_args(argv)
+
+    data = generate_large_data(
+        args.work,
+        facts_rows=args.facts_rows,
+        dim_rows=args.dim_rows,
+        blocks=args.blocks,
+        hot_fraction=args.hot_fraction,
+    )
+    summary: dict[str, Any] = {
+        "work": str(args.work),
+        "facts": [path.as_posix() for path in data["facts_paths"]],
+        "dim": data["dim"].as_posix(),
+        "facts_rows": data["facts_rows"],
+        "dim_rows": data["dim_rows"],
+        "blocks": data["blocks"],
+    }
+    if not args.generate_only:
+        stats_out = args.stats_out or str(Path(args.work) / "stats.jsonl")
+        summary["stats_benchmark"] = benchmark_stats(
+            data,
+            out=stats_out,
+            sketch_distinct_limit=args.sketch_limit,
+            with_sketches=not args.no_sketches,
+        )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
