@@ -83,14 +83,18 @@ class Executor:
         *,
         nodes: Sequence[str] = ("n0", "n1", "n2"),
         max_workers: int = 1,
+        duckdb_threads: int | None = None,
     ) -> None:
         if not nodes:
             raise ValueError("need at least one node")
         if max_workers < 1:
             raise ValueError("max_workers must be >= 1")
+        if duckdb_threads is not None and duckdb_threads < 1:
+            raise ValueError("duckdb_threads must be >= 1")
         self.root = Path(root)
         self.nodes = tuple(nodes)
         self.max_workers = max_workers
+        self.duckdb_threads = duckdb_threads
         self._node_dirs = {name: self.root / "nodes" / name for name in self.nodes}
         for directory in self._node_dirs.values():
             directory.mkdir(parents=True, exist_ok=True)
@@ -172,6 +176,8 @@ class Executor:
             except ImportError as exc:  # pragma: no cover - environment dependent
                 raise RuntimeError("executor needs duckdb: pip install duckdb") from exc
             connection = duckdb.connect()
+            if self.duckdb_threads is not None:
+                connection.execute(f"SET threads = {int(self.duckdb_threads)}")
             self._local.connection = connection
             with self._lock:
                 self._connections.append(connection)

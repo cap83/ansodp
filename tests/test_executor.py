@@ -262,3 +262,12 @@ def test_value_shuffle_spreads_small_integer_salt_values(tmp_path):
     assert sum(task.rows_out for task in tasks) == 4000
     executor.close()
     con.close()
+
+
+def test_duckdb_threads_can_be_forced_to_one(tmp_path):
+    executor = Executor(tmp_path, nodes=("n0",), duckdb_threads=1)
+    try:
+        row = executor._con().execute("SELECT current_setting('threads')").fetchone()
+        assert row == (1,)
+    finally:
+        executor.close()

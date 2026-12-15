@@ -114,6 +114,11 @@ python -m ansodp.vcluster --root . --nodes 5 --materialize
 Создаёт `nodes/n0..n4`, у каждой свой `config/server.yaml` (свои порты, свой
 каталог, `compaction` выключен), свой `data/`. Запуск — `--start`.
 
+Для контролируемых single-node экспериментов можно отключить внутренний
+параллелизм DuckDB: `Executor(..., nodes=("n0",), duckdb_threads=1)` — тогда
+параллелизм задаёт только наш планировщик/пул задач. В mdtpdb аналогично
+задаётся `threads_per_session`.
+
 ## Что умеет планировщик SQL (v1)
 
 `SqlPlanner` принимает таблицы как отображение «имя → список subset id» и исполняет:
