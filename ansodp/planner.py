@@ -72,6 +72,7 @@ class SqlPlanner:
         dialect: str = "duckdb",
         cost_model: Any | None = None,
         network_model: NetworkModel | None = None,
+        pipeline: bool = False,
     ) -> None:
         if salt_factor < 1:
             raise ValueError("salt_factor must be >= 1")
@@ -91,6 +92,7 @@ class SqlPlanner:
         self.dialect = dialect
         self.cost_model = cost_model
         self.network_model = network_model
+        self.pipeline = pipeline
         self.decisions: list[dict[str, Any]] = []
         self.salt_decisions: list[dict[str, Any]] = []
 
@@ -407,11 +409,54 @@ class SqlPlanner:
             "has_where": tree.args.get("where") is not None,
         }
 
+    def _try_pipeline(self, sql: str, tree: Any, start: int) -> QueryResult | None:
+        """Execute a fully colocated query through the fused/block executor."""
+        from sqlglot import exp
+
+        referenced: list[str] = []
+        for table in tree.find_all(exp.Table):
+            name = _table_key(table.name)
+            if name not in self.tables:
+                return None
+            if name not in referenced:
+                referenced.append(name)
+        if not referenced:
+            return None
+        candidates = [self._live_coordinator(), *self.executor.nodes]
+        seen: set[str] = set()
+        for node in candidates:
+            if node in seen:
+                continue
+            seen.add(node)
+            if not self.executor.is_node_alive(node):
+                continue
+            if not all(
+                self.executor.subset(subset_id).is_available_on(node)
+                for name in referenced
+                for subset_id in self.tables[name]
+            ):
+                continue
+            output_id = self.executor.pipeline_query(
+                {name: self.tables[name] for name in referenced}, sql, node
+            )
+            output = self.executor.subset(output_id)
+            return QueryResult(
+                subset_id=output_id,
+                path=self.executor.files(output_id)[0],
+                rows=int(output.rows or 0),
+                tasks=tuple(self.executor.tasks[start:]),
+            )
+        return None
+
     def run(self, sql: str) -> QueryResult:
         from sqlglot import exp
 
         tree = self._parse(sql)
         start = len(self.executor.tasks)
+        if self.pipeline:
+            pipelined = self._try_pipeline(sql, tree, start)
+            if pipelined is not None:
+                return pipelined
 
         from_ = tree.args.get("from_")
         if from_ is None or not isinstance(from_.this, exp.Table):

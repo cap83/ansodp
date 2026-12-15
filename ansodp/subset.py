@@ -24,6 +24,7 @@ class StepKind(str, Enum):
     PROJECT = "project"
     MAP = "map"
     JOIN = "join"
+    PIPELINE = "pipeline"
     AGGREGATE = "aggregate"
     SORT = "sort"
     LIMIT = "limit"

@@ -164,6 +164,8 @@ def planner_once(
     catalog: StatsCatalog | None = None,
     threads: int = 1,
     memory_mb: int | None = None,
+    pipeline: bool = False,
+    max_workers: int = 1,
 ) -> dict[str, Any]:
     """Run the same query through Executor + SqlPlanner on a single node."""
     import duckdb
@@ -179,7 +181,7 @@ def planner_once(
         executor = Executor(
             run_root,
             nodes=("n0",),
-            max_workers=1,
+            max_workers=max_workers,
             duckdb_threads=threads,
             duckdb_memory_limit_mb=memory_mb,
         )
@@ -199,6 +201,7 @@ def planner_once(
                 coordinator="n0",
                 partitions=1,
                 broadcast_max_rows=10_000_000,
+                pipeline=pipeline,
             )
             started = time.perf_counter()
             result = planner.run(QUERY)
@@ -217,11 +220,18 @@ def planner_once(
                 con.close()
         finally:
             executor.close()
+    variant = (
+        f"ansodp_pipeline_{max_workers}w_{threads}t"
+        if pipeline
+        else f"ansodp_{threads}t"
+    )
     return {
-        "variant": f"ansodp_{threads}t",
+        "variant": variant,
         "value": value,
         "rows": rows,
         "threads": threads,
+        "workers": max_workers,
+        "pipeline": pipeline,
         "runs_ms": runs,
         "median_ms": statistics.median(runs),
         "tasks": tasks_count,
@@ -237,6 +247,7 @@ def benchmark(
     hot_fraction: float = 0.9,
     repeats: int = 1,
     facts_parts: int = 1,
+    pipeline_workers: int | None = None,
 ) -> dict[str, Any]:
     work = Path(work)
     data = generate_data(
@@ -256,6 +267,18 @@ def benchmark(
     stats_path = work / "stats.jsonl"
     stats_records = catalog.write_jsonl(stats_path)
     planner = planner_once(data, work, repeats=repeats, catalog=catalog)
+    variants = [direct_one, direct_default, planner]
+    if pipeline_workers is not None:
+        variants.append(
+            planner_once(
+                data,
+                work / f"pipeline-w{pipeline_workers}",
+                repeats=repeats,
+                catalog=catalog,
+                pipeline=True,
+                max_workers=pipeline_workers,
+            )
+        )
     return {
         "facts_rows": facts_rows,
         "dim_rows": dim_rows,
@@ -265,10 +288,8 @@ def benchmark(
             "dim": data["dim"].as_posix(),
         },
         "stats": {"path": stats_path.as_posix(), "records": stats_records},
-        "variants": [direct_one, direct_default, planner],
-        "all_values_match": len(
-            {direct_one["value"], direct_default["value"], planner["value"]}
-        ) == 1,
+        "variants": variants,
+        "all_values_match": len({variant["value"] for variant in variants}) == 1,
     }
 
 
@@ -280,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hot-fraction", type=float, default=0.9)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--facts-parts", type=int, default=1)
+    parser.add_argument("--pipeline-workers", type=int, default=None)
     args = parser.parse_args(argv)
     summary = benchmark(
         args.work,
@@ -288,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         hot_fraction=args.hot_fraction,
         repeats=args.repeats,
         facts_parts=args.facts_parts,
+        pipeline_workers=args.pipeline_workers,
     )
     print(json.dumps(summary, ensure_ascii=False, default=str, indent=2))
     return 0

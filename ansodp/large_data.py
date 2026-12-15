@@ -269,6 +269,26 @@ def benchmark_planner(
     }
 
 
+def benchmark_pipeline(
+    data: dict[str, Any],
+    work: str | Path,
+    *,
+    workers: int = 4,
+    threads: int = 1,
+    repeats: int = 1,
+) -> dict[str, Any]:
+    from .single_node import planner_once
+
+    return planner_once(
+        data,
+        Path(work) / f"pipeline-w{workers}",
+        repeats=repeats,
+        threads=threads,
+        pipeline=True,
+        max_workers=workers,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Large synthetic single-node dataset")
     parser.add_argument("--work", default="data/large_single_node")
@@ -283,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest-dir", default=None)
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--planner-benchmark", action="store_true")
+    parser.add_argument("--pipeline-workers", type=int, default=None)
     parser.add_argument("--planner-repeats", type=int, default=1)
     parser.add_argument("--no-sketches", action="store_true", help="alias for --sketch-mode none")
     args = parser.parse_args(argv)
@@ -323,6 +344,13 @@ def main(argv: list[str] | None = None) -> int:
             data,
             args.work,
             threads=1,
+            repeats=args.planner_repeats,
+        )
+    if args.pipeline_workers is not None:
+        summary["pipeline_benchmark"] = benchmark_pipeline(
+            data,
+            args.work,
+            workers=args.pipeline_workers,
             repeats=args.planner_repeats,
         )
     print(json.dumps(summary, ensure_ascii=False, indent=2))

@@ -1,6 +1,7 @@
 import duckdb
 
 from ansodp.large_data import (
+    benchmark_pipeline,
     benchmark_planner,
     benchmark_stats,
     generate_large_data,
@@ -67,3 +68,8 @@ def test_large_data_snapshots_and_planner_benchmark(tmp_path):
     assert summary["direct"]["value"] == 2_000
     assert summary["planner"]["value"] == 2_000
     assert summary["planner"]["tasks"] > 0
+
+    pipelined = benchmark_pipeline(data, tmp_path / "work_pipe", workers=2, repeats=1)
+    assert pipelined["pipeline"] is True
+    assert pipelined["workers"] == 2
+    assert pipelined["value"] == 2_000

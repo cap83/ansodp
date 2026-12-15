@@ -45,6 +45,8 @@
     бенчмарк DuckDB vs наш planner, single-node C2 и sidecar-статистики.
 17. **[docs/RESULTS-large-data.md](docs/RESULTS-large-data.md)** — большие
     синтетические данные и измерение стоимости Bloom/HLL-статистики.
+18. **[docs/RESULTS-pipeline.md](docs/RESULTS-pipeline.md)** — fused/block
+    pipeline executor на 5M и 50M данных.
 
 ## Что уже есть в коде
 
@@ -63,7 +65,7 @@
 | `ansodp/dag.py` | исполняемый план: фрагменты, обмены, валидатор DAG (ADR-012, ADR-014) |
 | `ansodp/world.py` | снимок мира: топология, ёмкость узлов, статистика таблиц и колонок, нагрузки (ADR-016, ADR-017) |
 | `ansodp/stats_refresh.py` | пересбор статистики по полям: полный скан или выборка (ADR-018) |
-| `ansodp/executor.py` | каркас пошагового исполнителя: subset'ы на виртуальных нодах, шаги filter/project/shuffle/replicate/gather/join/aggregate/sort/limit/measure_stats, трасса, отказы (ADR-020) |
+| `ansodp/executor.py` | каркас пошагового исполнителя: subset'ы на виртуальных нодах, шаги filter/project/shuffle/replicate/gather/join/aggregate/sort/limit/measure_stats, трасса, отказы (ADR-020); opt-in `pipeline_query` (fused + block aggregate) |
 | `ansodp/planner.py` | SQL (v1) → шаги: `SELECT`, `WHERE` (pushdown/остаток после join), несколько `INNER JOIN` по равенству, `GROUP BY`/агрегаты, `ORDER BY`, `LIMIT`; правило broadcast/shuffle |
 | `ansodp/scenario.py` | перекошенный join: политики rule/shuffle/salted/adaptive, concentrated, повторы |
 | `ansodp/cost_dataset.py` | сбор трасс задач по конфигурациям сценария (датасет для cost-модели) |
@@ -229,9 +231,10 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   shuffle при большой правой таблице. `SqlPlanner` уже умеет учитывать
   `NetworkModel` в выборе стратегии (при наличии cost-модели), но C2 пока не
   обучена на сетевых профилях и 10–100 нодах (см. `docs/RESULTS-net-emulation.md`).
-- На single-node наш executor с пошаговой материализацией пока медленнее
-  прямого DuckDB (164 против 13 мс на 500k×200k); нужен pipeline/mini-batch
-  режим или меньше materialization points (см. `docs/RESULTS-single-node.md`).
+- В пошаговом режиме single-node executor медленнее прямого DuckDB
+  (164 против 13 мс на 500k×200k, 16.4 с против 2.2 с на 50M). Добавлен
+  opt-in `pipeline=True`: fused-исполнение и блочная глобальная агрегация
+  (на 50M — ~1.2 с при 8 workers, см. `docs/RESULTS-pipeline.md`).
 - Полный сбор Bloom/HLL на high-NDV ключах дорог: на 5M строк и лимите 1M это
   ~32 с и ~9 MB sidecar. Режимы HLL/Bloom разделены, HLL умеет сэмплирование;
   нужен фоновый сбор по выбранным колонкам/блокам и полный Bloom только там,

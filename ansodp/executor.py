@@ -962,3 +962,236 @@ class Executor:
             details={"measured": measured, "sample_fraction": sample_fraction},
         )
         return measured
+
+    def pipeline_query(
+        self,
+        table_subsets: Mapping[str, Sequence[str]],
+        sql: str,
+        node: str,
+        *,
+        output_id: str | None = None,
+    ) -> str:
+        """Execute a single query as a fused pipeline over files on one node.
+
+        When the query is a global aggregate with count/sum/min/max and the
+        largest table has multiple files, blocks are executed in parallel by our
+        own pool (one DuckDB thread per task) and partial aggregates are merged.
+        Other queries are fused into one DuckDB query, avoiding per-step
+        materialization.  The method is opt-in and intended for single-node
+        execution paths.
+        """
+        import sqlglot
+        from sqlglot import exp
+
+        table_subsets = {str(name).lower(): tuple(ids) for name, ids in table_subsets.items()}
+        table_files: dict[str, list[Path]] = {}
+        all_input_ids: list[str] = []
+        for name, ids in table_subsets.items():
+            paths: list[Path] = []
+            for subset_id in ids:
+                subset = self.subset(subset_id)
+                if not subset.is_available_on(node):
+                    raise ExecutorError(
+                        f"subset '{subset_id}' is not available on node '{node}'"
+                    )
+                paths.extend(self.files(subset_id, node))
+                all_input_ids.append(subset_id)
+            if not paths:
+                raise ExecutorError(f"table '{name}' has no files on node '{node}'")
+            table_files[name] = paths
+
+        sql = sql.strip().rstrip(";")
+        tree = sqlglot.parse_one(sql)
+        referenced: list[str] = []
+        for table in tree.find_all(exp.Table):
+            name = str(table.name).lower()
+            if name not in table_files:
+                raise ExecutorError(f"pipeline references unknown table '{table.name}'")
+            if name not in referenced:
+                referenced.append(name)
+        if not referenced:
+            raise ExecutorError("pipeline query has no tables")
+
+        def parquet_files(paths: Sequence[Path]) -> str:
+            return f"read_parquet({_paths_sql(paths)})"
+
+        def create_views(connection: Any, files_by_table: Mapping[str, Sequence[Path]]) -> None:
+            for name, paths in files_by_table.items():
+                connection.execute(
+                    f"CREATE OR REPLACE TEMP VIEW {quote_identifier(name)} AS "
+                    f"SELECT * FROM {parquet_files(paths)}"
+                )
+
+        def aggregate_kinds() -> list[str] | None:
+            if tree.find(exp.With) is not None:
+                return None
+            if any(tree.args.get(key) for key in ("group", "having", "order", "limit", "distinct")):
+                return None
+            kinds: list[str] = []
+            for item in tree.expressions:
+                expression = item.this if isinstance(item, exp.Alias) else item
+                while isinstance(expression, exp.Paren):
+                    expression = expression.this
+                if expression.find(exp.Distinct) is not None:
+                    return None
+                if isinstance(expression, exp.Count):
+                    kinds.append("count")
+                elif isinstance(expression, exp.Sum):
+                    kinds.append("sum")
+                elif isinstance(expression, exp.Min):
+                    kinds.append("min")
+                elif isinstance(expression, exp.Max):
+                    kinds.append("max")
+                else:
+                    return None
+            return kinds or None
+
+        kinds = aggregate_kinds()
+        block_table: str | None = None
+        if (
+            kinds
+            and len(referenced) == len(set(referenced))
+            and self.max_workers > 1
+        ):
+            candidates = [name for name in referenced if len(table_files[name]) > 1]
+            if candidates:
+                block_table = max(
+                    candidates,
+                    key=lambda name: sum(path.stat().st_size for path in table_files[name]),
+                )
+
+        input_ids = tuple(all_input_ids)
+        input_rows = [
+            self.subset(subset_id).rows for subset_id in input_ids
+        ]
+        rows_in = None if any(value is None for value in input_rows) else sum(int(value) for value in input_rows)
+        input_bytes = [
+            self.subset(subset_id).bytes for subset_id in input_ids
+        ]
+        bytes_in = None if any(value is None for value in input_bytes) else sum(int(value) for value in input_bytes)
+
+        output_id = output_id or self._next_id("pipe")
+        output_path = self.root / "pipeline" / f"{output_id}.parquet"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        step = Step(
+            id=self._next_id("step"),
+            kind=StepKind.PIPELINE,
+            inputs=input_ids,
+            node=node,
+            params=(("mode", "blocks" if block_table else "fused"),),
+        )
+
+        if block_table is None:
+            started = time.perf_counter()
+            connection = self._con()
+            create_views(connection, {name: table_files[name] for name in referenced})
+            rows, size = self._write(sql, output_path)
+            columns = tuple(
+                ColumnStats(name=row[0])
+                for row in connection.execute(
+                    f"DESCRIBE SELECT * FROM read_parquet({_paths_sql([output_path])})"
+                ).fetchall()
+            )
+            subset = Subset(
+                id=output_id,
+                table="pipeline",
+                node=node,
+                definition="pipeline",
+                columns=columns,
+            )
+            self._register_output(subset, output_path, rows, size)
+            self._make_task(
+                step,
+                node,
+                input_ids,
+                (output_id,),
+                rows_in=rows_in,
+                rows_out=rows,
+                bytes_in=bytes_in,
+                bytes_out=size,
+                started=started,
+                details={"mode": "fused", "tables": referenced},
+            )
+            return output_id
+
+        block_files = table_files[block_table]
+        partial_dir = self.root / "pipeline" / f"{output_id}-partials"
+        if partial_dir.exists():
+            shutil.rmtree(partial_dir)
+        partial_dir.mkdir(parents=True, exist_ok=True)
+
+        def run_block(index: int) -> Path:
+            started = time.perf_counter()
+            connection = self._con()
+            files_by_table = {
+                name: ([block_files[index]] if name == block_table else table_files[name])
+                for name in referenced
+            }
+            create_views(connection, files_by_table)
+            partial_path = partial_dir / f"part-{index}.parquet"
+            rows, size = self._write(sql, partial_path)
+            self._make_task(
+                step,
+                node,
+                input_ids,
+                (),
+                rows_in=rows_in,
+                rows_out=rows,
+                bytes_in=bytes_in,
+                bytes_out=size,
+                started=started,
+                details={
+                    "mode": "block",
+                    "block_index": index,
+                    "block_table": block_table,
+                    "block_file": block_files[index].as_posix(),
+                },
+            )
+            return partial_path
+
+        partials = self.parallel_map(run_block, list(range(len(block_files))))
+        connection = self._con()
+        described = connection.execute(
+            f"DESCRIBE SELECT * FROM read_parquet({_paths_sql(partials)})"
+        ).fetchall()
+        output_columns = [row[0] for row in described]
+        if len(output_columns) != len(kinds):
+            raise ExecutorError(
+                f"pipeline aggregate has {len(kinds)} expressions but {len(output_columns)} columns"
+            )
+        combine_functions = {"count": "sum", "sum": "sum", "min": "min", "max": "max"}
+        combines = [
+            f"{combine_functions[kind]}({quote_identifier(column)}) AS {quote_identifier(column)}"
+            for kind, column in zip(kinds, output_columns)
+        ]
+        final_sql = (
+            f"SELECT {', '.join(combines)} "
+            f"FROM read_parquet({_paths_sql(partials)})"
+        )
+        started = time.perf_counter()
+        rows, size = self._write(final_sql, output_path)
+        subset = Subset(
+            id=output_id,
+            table="pipeline",
+            node=node,
+            definition="pipeline",
+            columns=tuple(ColumnStats(name=column) for column in output_columns),
+        )
+        self._register_output(subset, output_path, rows, size)
+        self._make_task(
+            step,
+            node,
+            input_ids,
+            (output_id,),
+            rows_in=rows_in,
+            rows_out=rows,
+            bytes_in=bytes_in,
+            bytes_out=size,
+            started=started,
+            details={
+                "mode": "combine",
+                "blocks": len(partials),
+                "block_table": block_table,
+            },
+        )
+        return output_id
