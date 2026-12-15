@@ -231,9 +231,9 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   прямого DuckDB (164 против 13 мс на 500k×200k); нужен pipeline/mini-batch
   режим или меньше materialization points (см. `docs/RESULTS-single-node.md`).
 - Полный сбор Bloom/HLL на high-NDV ключах дорог: на 5M строк и лимите 1M это
-  ~32 с и ~9 MB sidecar. Нужен фоновый сбор по выбранным колонкам/блокам,
-  отдельный режим HLL (сэмплирование допустимо) и полный Bloom только там, где
-  он используется для pruning (см. `docs/RESULTS-large-data.md`).
+  ~32 с и ~9 MB sidecar. Режимы HLL/Bloom разделены, HLL умеет сэмплирование;
+  нужен фоновый сбор по выбранным колонкам/блокам и полный Bloom только там,
+  где он используется для pruning (см. `docs/RESULTS-large-data.md`).
 
 ## Статус
 

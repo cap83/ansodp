@@ -550,7 +550,7 @@ def test_salt_detection_uses_hll_when_top_values_absent(tmp_path):
         [
             ColumnStats(
                 name="k",
-                ndv=1,
+                ndv=None,
                 null_count=0,
                 hll=HyperLogLog.from_values(["0"], precision=12).to_base64(),
             )

@@ -33,6 +33,7 @@ class ColumnDistribution:
     sample_fraction: float | None = None
     hll: str | None = None
     bloom: str | None = None
+    hll_sample_fraction: float | None = None
 
 
 def measure_distributions(
@@ -46,13 +47,38 @@ def measure_distributions(
     top_k: int = 3,
     sample_fraction: float | None = None,
     with_sketches: bool = False,
+    with_hll: bool | None = None,
+    with_bloom: bool | None = None,
+    hll_sample_fraction: float | None = None,
     sketch_distinct_limit: int = 100_000,
     sketch_precision: int = 12,
 ) -> tuple[ColumnDistribution, ...]:
-    """Measure per-column distributions over a DuckDB table expression."""
+    """Measure per-column distributions over a DuckDB table expression.
+
+    ``with_sketches=True`` keeps the old both-sketch behaviour.  Use
+    ``with_hll`` / ``with_bloom`` to request them independently.  Bloom filters
+    always cover the full column (they are used for correctness-sensitive
+    pruning); HLL can optionally be built from a row sample and records
+    ``hll_sample_fraction``.
+    """
     if sample_fraction is not None and not (0 < sample_fraction <= 1):
         raise ValueError(f"sample_fraction must be in (0, 1], got {sample_fraction}")
+    if hll_sample_fraction is not None and not (0 < hll_sample_fraction <= 1):
+        raise ValueError(
+            f"hll_sample_fraction must be in (0, 1], got {hll_sample_fraction}"
+        )
+    if with_hll is None:
+        with_hll = with_sketches
+    if with_bloom is None:
+        with_bloom = with_sketches
     sampled = sample_fraction is not None and sample_fraction < 1
+    hll_sampled = hll_sample_fraction is not None and hll_sample_fraction < 1
+    hll_source = (
+        f"(SELECT * FROM {source} USING SAMPLE reservoir("
+        f"{hll_sample_fraction * 100:.6g}%)) AS _hll_sample"
+        if hll_sampled
+        else source
+    )
     sampled_source = (
         f"(SELECT * FROM {source} USING SAMPLE reservoir({sample_fraction * 100:.6g}%)) AS _sample"
         if sampled
@@ -86,20 +112,42 @@ def measure_distributions(
             ]
         hll = None
         bloom = None
-        if (
-            with_sketches
-            and not sampled
-            and ndv is not None
-            and 0 < int(ndv) <= sketch_distinct_limit
-        ):
-            distinct_values = [
-                str(row[0])
-                for row in con.execute(
-                    f"SELECT DISTINCT {quoted} FROM {source} WHERE {quoted} IS NOT NULL"
-                ).fetchall()
-            ]
-            hll = HyperLogLog.from_values(distinct_values, precision=sketch_precision).to_base64()
-            bloom = BloomFilter.from_values(distinct_values).to_base64()
+        if (with_hll or with_bloom) and not sampled:
+            can_full = ndv is not None and 0 < int(ndv) <= sketch_distinct_limit
+            full_distinct: list[str] | None = None
+            if with_bloom and can_full:
+                full_distinct = [
+                    str(row[0])
+                    for row in con.execute(
+                        f"SELECT DISTINCT {quoted} FROM {source} WHERE {quoted} IS NOT NULL"
+                    ).fetchall()
+                ]
+                bloom = BloomFilter.from_values(full_distinct).to_base64()
+            if with_hll:
+                if hll_sampled:
+                    if ndv is None or int(ndv) > 0:
+                        sampled_values = [
+                            str(row[0])
+                            for row in con.execute(
+                                f"SELECT DISTINCT {quoted} FROM {hll_source} "
+                                f"WHERE {quoted} IS NOT NULL"
+                            ).fetchall()
+                        ]
+                        hll = HyperLogLog.from_values(
+                            sampled_values, precision=sketch_precision
+                        ).to_base64()
+                elif can_full:
+                    if full_distinct is None:
+                        full_distinct = [
+                            str(row[0])
+                            for row in con.execute(
+                                f"SELECT DISTINCT {quoted} FROM {source} "
+                                f"WHERE {quoted} IS NOT NULL"
+                            ).fetchall()
+                        ]
+                    hll = HyperLogLog.from_values(
+                        full_distinct, precision=sketch_precision
+                    ).to_base64()
         records.append(
             ColumnDistribution(
                 table=table,
@@ -115,6 +163,7 @@ def measure_distributions(
                 sample_fraction=sample_fraction,
                 hll=hll,
                 bloom=bloom,
+                hll_sample_fraction=(hll_sample_fraction if hll is not None else None),
             )
         )
     return tuple(records)
@@ -148,6 +197,7 @@ class StatsCatalog:
                 bloom=record.bloom,
                 hll=record.hll,
                 null_count=record.null_count,
+                hll_sample_fraction=record.hll_sample_fraction,
             )
             for record in self.for_subset(subset)
         )

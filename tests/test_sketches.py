@@ -28,6 +28,30 @@ def test_hyperloglog_roundtrip_and_merge():
     assert 900 <= merged.count() <= 1100
 
 
+def test_measure_distributions_supports_independent_hll_bloom_and_hll_sampling():
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE t AS SELECT range AS k FROM range(1000)")
+        hll_only = measure_distributions(
+            con, "t", table="t", subset="t", node="n0", columns=["k"],
+            with_hll=True, with_bloom=False,
+        )[0]
+        bloom_only = measure_distributions(
+            con, "t", table="t", subset="t", node="n0", columns=["k"],
+            with_bloom=True, with_hll=False,
+        )[0]
+        sampled = measure_distributions(
+            con, "t", table="t", subset="t", node="n0", columns=["k"],
+            with_hll=True, with_bloom=True, hll_sample_fraction=0.25,
+        )[0]
+    finally:
+        con.close()
+    assert hll_only.hll is not None and hll_only.bloom is None
+    assert bloom_only.bloom is not None and bloom_only.hll is None
+    assert sampled.bloom is not None and sampled.hll is not None
+    assert sampled.hll_sample_fraction == 0.25
+
+
 def test_measure_distributions_with_sketches(tmp_path):
     con = duckdb.connect()
     try:

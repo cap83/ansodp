@@ -83,16 +83,27 @@ def benchmark_stats(
     columns: Sequence[str] = ("i", "k", "v"),
     sketch_distinct_limit: int = 100_000,
     with_sketches: bool = True,
+    with_hll: bool | None = None,
+    with_bloom: bool | None = None,
+    hll_sample_fraction: float | None = None,
 ) -> dict[str, Any]:
-    """Measure base vs Bloom/HLL-inclusive stats collection over facts blocks."""
+    """Measure base vs sketch-inclusive stats collection over facts blocks."""
     import duckdb
 
+    if with_hll is None and with_bloom is None:
+        with_hll = with_sketches
+        with_bloom = with_sketches
+    elif with_hll is None:
+        with_hll = False
+    elif with_bloom is None:
+        with_bloom = False
     con = duckdb.connect()
     base_catalog = StatsCatalog()
     sketch_catalog = StatsCatalog()
     base_ms = 0.0
     sketch_ms = 0.0
-    sketch_records = 0
+    bloom_records = 0
+    hll_records = 0
     try:
         for index, path in enumerate(data["facts_paths"]):
             source = f"read_parquet('{path.as_posix()}')"
@@ -109,7 +120,7 @@ def benchmark_stats(
             base_ms += (time.perf_counter() - started) * 1000.0
             for record in base_records:
                 base_catalog.add(record)
-            if with_sketches:
+            if with_hll or with_bloom:
                 started = time.perf_counter()
                 records = measure_distributions(
                     con,
@@ -118,14 +129,19 @@ def benchmark_stats(
                     subset=f"facts-{index}",
                     node="n0",
                     columns=columns,
-                    with_sketches=True,
+                    with_sketches=False,
+                    with_hll=with_hll,
+                    with_bloom=with_bloom,
+                    hll_sample_fraction=hll_sample_fraction,
                     sketch_distinct_limit=sketch_distinct_limit,
                 )
                 sketch_ms += (time.perf_counter() - started) * 1000.0
                 for record in records:
                     sketch_catalog.add(record)
                     if record.bloom is not None:
-                        sketch_records += 1
+                        bloom_records += 1
+                    if record.hll is not None:
+                        hll_records += 1
     finally:
         con.close()
 
@@ -142,11 +158,16 @@ def benchmark_stats(
         "columns": list(columns),
         "base_ms": base_ms,
         "sketch_ms": sketch_ms,
-        "extra_ms": sketch_ms - base_ms if with_sketches else None,
-        "sketch_records": sketch_records,
+        "extra_ms": sketch_ms - base_ms if (with_hll or with_bloom) else None,
+        "bloom_records": bloom_records,
+        "hll_records": hll_records,
+        "sketch_records": bloom_records + hll_records,
         "stats": (out_path.as_posix() if out_path is not None else None),
         "stats_bytes": stats_bytes,
-        "with_sketches": with_sketches,
+        "with_sketches": with_hll or with_bloom,
+        "with_hll": with_hll,
+        "with_bloom": with_bloom,
+        "hll_sample_fraction": hll_sample_fraction,
     }
 
 
@@ -158,9 +179,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--blocks", type=int, default=8)
     parser.add_argument("--hot-fraction", type=float, default=0.9)
     parser.add_argument("--sketch-limit", type=int, default=100_000)
+    parser.add_argument("--sketch-mode", choices=("both", "hll", "bloom", "none"), default="both")
+    parser.add_argument("--hll-sample", type=float, default=None)
     parser.add_argument("--stats-out", default=None)
     parser.add_argument("--generate-only", action="store_true")
-    parser.add_argument("--no-sketches", action="store_true")
+    parser.add_argument("--no-sketches", action="store_true", help="alias for --sketch-mode none")
     args = parser.parse_args(argv)
 
     data = generate_large_data(
@@ -179,12 +202,15 @@ def main(argv: list[str] | None = None) -> int:
         "blocks": data["blocks"],
     }
     if not args.generate_only:
+        mode = "none" if args.no_sketches else args.sketch_mode
         stats_out = args.stats_out or str(Path(args.work) / "stats.jsonl")
         summary["stats_benchmark"] = benchmark_stats(
             data,
             out=stats_out,
             sketch_distinct_limit=args.sketch_limit,
-            with_sketches=not args.no_sketches,
+            with_hll=mode in ("both", "hll"),
+            with_bloom=mode in ("both", "bloom"),
+            hll_sample_fraction=args.hll_sample,
         )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

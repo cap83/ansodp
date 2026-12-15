@@ -111,6 +111,7 @@ class ColumnStats:
     bloom: str | None = None
     hll: str | None = None
     null_count: int | None = None
+    hll_sample_fraction: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

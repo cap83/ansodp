@@ -124,7 +124,10 @@ class SqlPlanner:
                     return True
                 if not column.top_values:
                     ndv = column.ndv
-                    if column.hll:
+                    if column.hll and (
+                        column.hll_sample_fraction is None
+                        or column.hll_sample_fraction >= 1.0
+                    ):
                         try:
                             ndv = int(round(HyperLogLog.from_base64(column.hll).count()))
                         except Exception:
