@@ -70,9 +70,12 @@ Bloom уже используется в планировщике для **pruni
 Bloom малого subset и Bloom больших subset'ов на ноде доказуемо не пересекаются,
 join на этой ноде пропускается (false positives только мешают pruning, но не
 нарушают корректность). Тест проверяет, что нода с заведомо несовпадающими
-ключами не получает replicate/join. HLL переносится в `ColumnStats` как NDV-
-метаданные; его использование для оценки join-cardinality и semi-join
-reduction — следующий шаг.
+ключами не получает replicate/join.
+
+HLL используется как fallback для NDV в детекте перекоса: если top-k нет, но
+HLL показывает один не-null ключ и его доля выше `skew_threshold`, salt
+срабатывает. `ColumnStats` теперь несёт ещё и `null_count`. Использование HLL
+для оценки join-cardinality и semi-join reduction — следующий шаг.
 
 ## Воспроизведение
 

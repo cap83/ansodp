@@ -110,6 +110,7 @@ class ColumnStats:
     top_values: tuple[tuple[str, int], ...] = field(default_factory=tuple)
     bloom: str | None = None
     hll: str | None = None
+    null_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

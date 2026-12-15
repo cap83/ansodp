@@ -525,3 +525,49 @@ def test_bloom_stats_prune_disjoint_broadcast_target(tmp_path):
     assert "n1" not in join_nodes
     executor.close()
     con.close()
+
+
+def test_salt_detection_uses_hll_when_top_values_absent(tmp_path):
+    from ansodp.sketches import HyperLogLog
+    from ansodp.world import ColumnStats
+
+    executor = Executor(tmp_path, nodes=("n0", "n1"))
+    con = duckdb.connect()
+    con.execute("CREATE TABLE f0 AS SELECT range AS i, 0 AS k FROM range(8)")
+    con.execute("CREATE TABLE f1 AS SELECT 8 + range AS i, 0 AS k FROM range(2)")
+    con.execute("CREATE TABLE d AS SELECT 0 AS k, 7 AS v")
+    f0 = executor.node_dir("n0") / "f0.parquet"
+    f1 = executor.node_dir("n1") / "f1.parquet"
+    d0 = executor.node_dir("n0") / "d.parquet"
+    con.execute(f"COPY f0 TO '{f0.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY f1 TO '{f1.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY d TO '{d0.as_posix()}' (FORMAT PARQUET)")
+    executor.register("facts", "n0", [f0], subset_id="f0")
+    executor.register("facts", "n1", [f1], subset_id="f1")
+    executor.register("dim", "n0", [d0], subset_id="d0")
+    executor.set_columns(
+        "f0",
+        [
+            ColumnStats(
+                name="k",
+                ndv=1,
+                null_count=0,
+                hll=HyperLogLog.from_values(["0"], precision=12).to_base64(),
+            )
+        ],
+    )
+    planner = SqlPlanner(
+        executor,
+        {"facts": ["f0", "f1"], "dim": ["d0"]},
+        coordinator="n0",
+        partitions=2,
+        salt_factor=4,
+        measure_skew=False,
+        salt_min_gain=0.0,
+    )
+    result = planner.run("SELECT f.i, d.v FROM facts f JOIN dim d ON f.k = d.k")
+    assert result.rows == 10
+    assert planner.salt_decisions[-1]["skewed"] is True
+    assert planner.salt_decisions[-1]["salted"] is True
+    executor.close()
+    con.close()

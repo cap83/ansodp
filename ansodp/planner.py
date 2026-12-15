@@ -29,7 +29,7 @@ from typing import Any, Mapping, Sequence
 
 from .executor import Executor
 from .netmodel import NetworkModel
-from .sketches import BloomFilter
+from .sketches import BloomFilter, HyperLogLog
 from .subset import StepKind, Task
 from .world import quote_identifier
 
@@ -122,6 +122,17 @@ class SqlPlanner:
                     continue
                 if column.top_values and column.top_values[0][1] / subset.rows >= self.skew_threshold:
                     return True
+                if not column.top_values:
+                    ndv = column.ndv
+                    if column.hll:
+                        try:
+                            ndv = int(round(HyperLogLog.from_base64(column.hll).count()))
+                        except Exception:
+                            ndv = column.ndv
+                    if ndv == 1 and column.null_count is not None:
+                        non_null = subset.rows - column.null_count
+                        if subset.rows > 0 and non_null / subset.rows >= self.skew_threshold:
+                            return True
         return False
 
     def _imbalance_gain(self, subset_ids: Sequence[str]) -> float:

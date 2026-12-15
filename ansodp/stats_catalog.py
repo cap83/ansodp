@@ -147,6 +147,7 @@ class StatsCatalog:
                 top_values=record.top_values,
                 bloom=record.bloom,
                 hll=record.hll,
+                null_count=record.null_count,
             )
             for record in self.for_subset(subset)
         )
