@@ -162,6 +162,8 @@ def planner_once(
     *,
     repeats: int = 1,
     catalog: StatsCatalog | None = None,
+    threads: int = 1,
+    memory_mb: int | None = None,
 ) -> dict[str, Any]:
     """Run the same query through Executor + SqlPlanner on a single node."""
     import duckdb
@@ -178,7 +180,8 @@ def planner_once(
             run_root,
             nodes=("n0",),
             max_workers=1,
-            duckdb_threads=1,
+            duckdb_threads=threads,
+            duckdb_memory_limit_mb=memory_mb,
         )
         try:
             facts_ids = [
@@ -215,10 +218,10 @@ def planner_once(
         finally:
             executor.close()
     return {
-        "variant": "ansodp_1t",
+        "variant": f"ansodp_{threads}t",
         "value": value,
         "rows": rows,
-        "threads": 1,
+        "threads": threads,
         "runs_ms": runs,
         "median_ms": statistics.median(runs),
         "tasks": tasks_count,

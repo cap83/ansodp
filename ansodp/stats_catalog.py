@@ -34,6 +34,7 @@ class ColumnDistribution:
     hll: str | None = None
     bloom: str | None = None
     hll_sample_fraction: float | None = None
+    snapshot_id: str | None = None
 
 
 def measure_distributions(
@@ -52,6 +53,7 @@ def measure_distributions(
     hll_sample_fraction: float | None = None,
     sketch_distinct_limit: int = 100_000,
     sketch_precision: int = 12,
+    snapshot_id: str | None = None,
 ) -> tuple[ColumnDistribution, ...]:
     """Measure per-column distributions over a DuckDB table expression.
 
@@ -164,6 +166,7 @@ def measure_distributions(
                 hll=hll,
                 bloom=bloom,
                 hll_sample_fraction=(hll_sample_fraction if hll is not None else None),
+                snapshot_id=snapshot_id,
             )
         )
     return tuple(records)
@@ -176,6 +179,9 @@ class StatsCatalog:
         self._records: dict[tuple[str, str], ColumnDistribution] = {}
         for record in records:
             self.add(record)
+
+    def __len__(self) -> int:
+        return len(self._records)
 
     def add(self, record: ColumnDistribution) -> None:
         self._records[(record.subset, record.column)] = record
@@ -198,6 +204,7 @@ class StatsCatalog:
                 hll=record.hll,
                 null_count=record.null_count,
                 hll_sample_fraction=record.hll_sample_fraction,
+                snapshot_id=record.snapshot_id,
             )
             for record in self.for_subset(subset)
         )

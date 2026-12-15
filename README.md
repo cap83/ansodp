@@ -82,7 +82,9 @@
 | `ansodp/single_node_dataset.py` | сбор single-node трасс задач с признаками threads/workers |
 | `ansodp/stats_catalog.py` | sidecar-статистики (NDV/top-k/min-max/null-count) вне parquet |
 | `ansodp/sketches.py` | сериализуемые BloomFilter и HyperLogLog для sidecar-статистик |
-| `ansodp/large_data.py` | генератор больших блочных parquet-датасетов и замер стоимости статистики |
+| `ansodp/large_data.py` | генератор больших блочных parquet-датасетов, манифест снимков и замер стоимости статистики |
+| `ansodp/manifest.py` | версионированные BlockRef/Snapshot и атомарный ManifestStore |
+| `ansodp/stats_jobs.py` | приоритетные фоновые задачи статистики с бюджетом времени/числа задач |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
@@ -234,6 +236,9 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   ~32 с и ~9 MB sidecar. Режимы HLL/Bloom разделены, HLL умеет сэмплирование;
   нужен фоновый сбор по выбранным колонкам/блокам и полный Bloom только там,
   где он используется для pruning (см. `docs/RESULTS-large-data.md`).
+- Снимки таблиц и бюджетные stats-задачи уже есть (`manifest.py`,
+  `stats_jobs.py`); фоновый layout-менеджер и вторая модель для
+  переразбиения/сортировки блоков пока не реализованы (см. ADR-022).
 
 ## Статус
 

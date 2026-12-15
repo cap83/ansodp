@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from .manifest import BlockRef, ManifestStore, Snapshot, make_snapshot
 from .stats_catalog import StatsCatalog, measure_distributions
 
 
@@ -42,6 +43,7 @@ def generate_large_data(
     block_rows = max(1, math.ceil(facts_rows / blocks))
     hot_rows = int(facts_rows * hot_fraction)
     con = duckdb.connect()
+    facts_block_rows: list[int] = []
     try:
         facts_paths: list[Path] = []
         for block in range(blocks):
@@ -58,6 +60,7 @@ def generate_large_data(
             )
             con.execute(f"COPY ({query}) TO '{path.as_posix()}' (FORMAT PARQUET)")
             facts_paths.append(path)
+            facts_block_rows.append(end - start)
         dim_path = node / "dim.parquet"
         con.execute(
             f"COPY (SELECT range AS k, range % 7 AS v FROM range({dim_rows})) "
@@ -71,9 +74,76 @@ def generate_large_data(
         "facts_rows": facts_rows,
         "dim_rows": dim_rows,
         "blocks": len(facts_paths),
+        "facts_block_rows": facts_block_rows,
         "hot_fraction": hot_fraction,
         "node_root": node,
     }
+
+
+def snapshot_for_data(
+    data: dict[str, Any],
+    *,
+    table: str = "facts",
+    snapshot_id: str | None = None,
+    parent_id: str | None = None,
+) -> Snapshot:
+    """Build an immutable snapshot from the files returned by generate_large_data."""
+    if table == "facts":
+        rows_values = data.get("facts_block_rows") or [None] * len(data["facts_paths"])
+        blocks = [
+            BlockRef(
+                block_id=f"facts-{index}",
+                table="facts",
+                path=Path(path).as_posix(),
+                rows=(
+                    int(rows_values[index]) if index < len(rows_values) and rows_values[index] is not None else None
+                ),
+                bytes=Path(path).stat().st_size,
+                node="n0",
+            )
+            for index, path in enumerate(data["facts_paths"])
+        ]
+    elif table == "dim":
+        path = Path(data["dim"])
+        blocks = [
+            BlockRef(
+                block_id="dim-0",
+                table="dim",
+                path=path.as_posix(),
+                rows=int(data["dim_rows"]),
+                bytes=path.stat().st_size,
+                node="n0",
+            )
+        ]
+    else:
+        raise ValueError(f"unsupported table '{table}'")
+    return make_snapshot(
+        table,
+        blocks,
+        snapshot_id=snapshot_id,
+        parent_id=parent_id,
+        metadata={"generator": "large_data"},
+    )
+
+
+def write_data_manifests(
+    data: dict[str, Any],
+    manifest_dir: str | Path,
+    *,
+    snapshot_ids: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Write facts and dim snapshots into a ManifestStore; return ids by table."""
+    store = ManifestStore(manifest_dir)
+    written: dict[str, str] = {}
+    for table in ("facts", "dim"):
+        snapshot = snapshot_for_data(
+            data,
+            table=table,
+            snapshot_id=(snapshot_ids or {}).get(table),
+        )
+        store.write(snapshot)
+        written[table] = snapshot.snapshot_id
+    return written
 
 
 def benchmark_stats(
@@ -171,6 +241,34 @@ def benchmark_stats(
     }
 
 
+def benchmark_planner(
+    data: dict[str, Any],
+    work: str | Path,
+    *,
+    threads: int = 1,
+    memory_mb: int | None = None,
+    repeats: int = 1,
+) -> dict[str, Any]:
+    """Measure direct DuckDB vs the current Executor/planner on generated data."""
+    from .single_node import direct_duckdb, planner_once
+
+    direct = direct_duckdb(
+        data["facts_paths"], data["dim"], threads=threads, repeats=repeats
+    )
+    planner = planner_once(
+        data,
+        Path(work) / "planner",
+        repeats=repeats,
+        threads=threads,
+        memory_mb=memory_mb,
+    )
+    return {
+        "direct": direct,
+        "planner": planner,
+        "values_match": direct["value"] == planner["value"],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Large synthetic single-node dataset")
     parser.add_argument("--work", default="data/large_single_node")
@@ -182,7 +280,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sketch-mode", choices=("both", "hll", "bloom", "none"), default="both")
     parser.add_argument("--hll-sample", type=float, default=None)
     parser.add_argument("--stats-out", default=None)
+    parser.add_argument("--manifest-dir", default=None)
     parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--planner-benchmark", action="store_true")
+    parser.add_argument("--planner-repeats", type=int, default=1)
     parser.add_argument("--no-sketches", action="store_true", help="alias for --sketch-mode none")
     args = parser.parse_args(argv)
 
@@ -201,6 +302,11 @@ def main(argv: list[str] | None = None) -> int:
         "dim_rows": data["dim_rows"],
         "blocks": data["blocks"],
     }
+    if args.manifest_dir:
+        summary["manifest"] = {
+            "dir": args.manifest_dir,
+            "snapshots": write_data_manifests(data, args.manifest_dir),
+        }
     if not args.generate_only:
         mode = "none" if args.no_sketches else args.sketch_mode
         stats_out = args.stats_out or str(Path(args.work) / "stats.jsonl")
@@ -211,6 +317,13 @@ def main(argv: list[str] | None = None) -> int:
             with_hll=mode in ("both", "hll"),
             with_bloom=mode in ("both", "bloom"),
             hll_sample_fraction=args.hll_sample,
+        )
+    if args.planner_benchmark:
+        summary["planner_benchmark"] = benchmark_planner(
+            data,
+            args.work,
+            threads=1,
+            repeats=args.planner_repeats,
         )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

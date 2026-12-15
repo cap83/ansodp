@@ -112,6 +112,7 @@ class ColumnStats:
     hll: str | None = None
     null_count: int | None = None
     hll_sample_fraction: float | None = None
+    snapshot_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

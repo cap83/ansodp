@@ -65,6 +65,36 @@
   работать с тем, что есть: статистика опциональна, а Bloom-pruning
   применяется только при корректных полных фильтрах.
 
+## Манифест, фоновые задачи и большой planner
+
+`large_data` умеет писать снимки facts/dim (`--manifest-dir`), а
+`stats_jobs` — запускать задачи сбора статистики из снимка с приоритетом и
+бюджетом:
+
+```bash
+python -m ansodp.large_data --work data/large_5m_8b \
+  --facts-rows 5000000 --dim-rows 500000 --blocks 8 \
+  --hot-fraction 0.9 --sketch-limit 100000 \
+  --manifest-dir data/large_5m_8b/manifest
+
+python -m ansodp.stats_jobs \
+  --manifest-root data/large_5m_8b/manifest --table facts \
+  --columns k,i,v --priority-columns k --mode hll --hll-sample 0.1 \
+  --budget-s 1 --out data/large_5m_8b/budget_stats.jsonl
+```
+
+Проверка на 5M-наборе:
+
+- 24 jobs (8 блоков × 3 колонки), приоритет `k`;
+- при бюджете 1 с выполнено 11 jobs, пропущено 13, `stop_reason=max_seconds`;
+- при бюджете 5 с выполнены все 24 jobs; записи привязаны к `snapshot_id`;
+- текущий `Executor` + planner на 5M (8 блоков, 1 поток DuckDB): direct
+  DuckDB — ~285 мс, наш план — ~2 344 мс, 3 задачи, результат совпал;
+  это ~8× overhead пошаговой материализации на больших данных.
+
+Манифест и задачи статистики — фундамент для фонового data-management
+контура (ADR-022); сам layout-менеджер и вторая модель пока не реализованы.
+
 ## Воспроизведение
 
 ```bash
@@ -76,4 +106,18 @@ python -m ansodp.large_data --work data/large_5m_8b \
 python -m ansodp.large_data --work data/large_5m_8b_fullsketch \
   --facts-rows 5000000 --dim-rows 500000 --blocks 8 \
   --hot-fraction 0.9 --sketch-limit 1000000
+```
+
+Снимки, бюджетный сбор и planner-benchmark:
+
+```bash
+python -m ansodp.large_data --work data/large_5m_8b \
+  --facts-rows 5000000 --dim-rows 500000 --blocks 8 \
+  --hot-fraction 0.9 --manifest-dir data/large_5m_8b/manifest \
+  --planner-benchmark
+
+python -m ansodp.stats_jobs \
+  --manifest-root data/large_5m_8b/manifest --table facts \
+  --columns k,i,v --priority-columns k --mode hll --hll-sample 0.1 \
+  --budget-s 1 --out data/large_5m_8b/budget_stats.jsonl
 ```

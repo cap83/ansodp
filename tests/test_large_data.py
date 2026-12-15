@@ -1,6 +1,12 @@
 import duckdb
 
-from ansodp.large_data import benchmark_stats, generate_large_data
+from ansodp.large_data import (
+    benchmark_planner,
+    benchmark_stats,
+    generate_large_data,
+    write_data_manifests,
+)
+from ansodp.manifest import ManifestStore
 
 
 def test_large_data_generator_and_stats_benchmark(tmp_path):
@@ -36,3 +42,28 @@ def test_large_data_generator_and_stats_benchmark(tmp_path):
     assert summary["sketch_ms"] >= 0
     assert summary["sketch_records"] > 0
     assert summary["stats_bytes"] > 0
+
+
+def test_large_data_snapshots_and_planner_benchmark(tmp_path):
+    data = generate_large_data(
+        tmp_path / "large",
+        facts_rows=2_000,
+        dim_rows=500,
+        blocks=4,
+        hot_fraction=0.9,
+    )
+    manifest_dir = tmp_path / "manifest"
+    snapshots = write_data_manifests(data, manifest_dir)
+    store = ManifestStore(manifest_dir)
+    facts = store.current("facts")
+    dim = store.current("dim")
+    assert facts is not None and dim is not None
+    assert facts.total_rows == 2_000
+    assert dim.total_rows == 500
+    assert snapshots["facts"] == facts.snapshot_id
+
+    summary = benchmark_planner(data, tmp_path / "work", repeats=1)
+    assert summary["values_match"]
+    assert summary["direct"]["value"] == 2_000
+    assert summary["planner"]["value"] == 2_000
+    assert summary["planner"]["tasks"] > 0

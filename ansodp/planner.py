@@ -641,8 +641,21 @@ class SqlPlanner:
         for small_key, big_key in zip(small_keys, big_keys):
             try:
                 small_column = small_subset.column(small_key)
+            except KeyError:
+                small_column = None
+            try:
                 big_column = big_subset.column(big_key)
             except KeyError:
+                big_column = None
+            for subset, column in ((small_subset, small_column), (big_subset, big_column)):
+                if (
+                    column is not None
+                    and column.null_count is not None
+                    and subset.rows is not None
+                    and column.null_count >= subset.rows
+                ):
+                    return True
+            if small_column is None or big_column is None:
                 continue
             if not small_column.bloom or not big_column.bloom:
                 continue
