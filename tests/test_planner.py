@@ -473,3 +473,55 @@ def test_salted_join_uses_preloaded_sidecar_stats(tmp_path):
     assert StepKind.SHUFFLE in kinds and StepKind.MAP in kinds
     executor.close()
     con.close()
+
+
+def test_bloom_stats_prune_disjoint_broadcast_target(tmp_path):
+    from ansodp.sketches import BloomFilter
+    from ansodp.world import ColumnStats
+
+    executor = Executor(tmp_path, nodes=("n0", "n1"))
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE f0 AS SELECT range AS i, CASE WHEN range < 2 THEN 1 ELSE 2 END AS k FROM range(4)"
+    )
+    con.execute(
+        "CREATE TABLE f1 AS SELECT 4 + range AS i, 10 + range AS k FROM range(4)"
+    )
+    con.execute("CREATE TABLE d0 AS SELECT range + 1 AS k, (range + 1) * 100 AS v FROM range(2)")
+    f0 = executor.node_dir("n0") / "f0.parquet"
+    f1 = executor.node_dir("n1") / "f1.parquet"
+    d0 = executor.node_dir("n0") / "d0.parquet"
+    con.execute(f"COPY f0 TO '{f0.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY f1 TO '{f1.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY d0 TO '{d0.as_posix()}' (FORMAT PARQUET)")
+    executor.register("facts", "n0", [f0], subset_id="f0")
+    executor.register("facts", "n1", [f1], subset_id="f1")
+    executor.register("dim", "n0", [d0], subset_id="d0")
+    executor.set_columns(
+        "f0", [ColumnStats(name="k", ndv=2, bloom=BloomFilter.from_values([1, 2], min_bits=4096).to_base64())]
+    )
+    executor.set_columns(
+        "f1", [ColumnStats(name="k", ndv=2, bloom=BloomFilter.from_values([10, 11], min_bits=4096).to_base64())]
+    )
+    executor.set_columns(
+        "d0", [ColumnStats(name="k", ndv=2, bloom=BloomFilter.from_values([1, 2], min_bits=4096).to_base64())]
+    )
+    planner = SqlPlanner(
+        executor,
+        {"facts": ["f0", "f1"], "dim": ["d0"]},
+        coordinator="n0",
+        broadcast_max_rows=100_000,
+    )
+    result = planner.run("SELECT count(*) AS n FROM facts f JOIN dim d ON f.k = d.k")
+    con2 = duckdb.connect()
+    try:
+        value = con2.execute(
+            f"SELECT * FROM read_parquet('{result.path.as_posix()}')"
+        ).fetchone()[0]
+    finally:
+        con2.close()
+    assert value == 4
+    join_nodes = {task.node for task in result.tasks if task.kind == StepKind.JOIN}
+    assert "n1" not in join_nodes
+    executor.close()
+    con.close()

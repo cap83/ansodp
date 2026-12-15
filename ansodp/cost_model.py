@@ -68,6 +68,7 @@ class TaskCostModel:
         threads: int | None = None,
         workers: int | None = None,
         memory_mb: int | None = None,
+        blocks: int | None = None,
     ) -> dict[str, float]:
         values: dict[str, float] = {
             "rows_in": float(rows_in) if rows_in is not None else -1.0,
@@ -80,6 +81,7 @@ class TaskCostModel:
             "threads": float(threads) if threads is not None else 1.0,
             "workers": float(workers) if workers is not None else 1.0,
             "memory_mb": float(memory_mb) if memory_mb is not None else 0.0,
+            "blocks": float(blocks) if blocks is not None else 1.0,
         }
         for known in self.kinds:
             values[f"kind_{known}"] = 1.0 if kind == known else 0.0
@@ -97,13 +99,14 @@ class TaskCostModel:
         threads: int | None = None,
         workers: int | None = None,
         memory_mb: int | None = None,
+        blocks: int | None = None,
     ) -> float:
         """Predicted task latency in milliseconds."""
         import numpy as np
 
         values = self._values(
             kind, rows_in, bytes_in, parallel=parallel, nodes=nodes, n_inputs=n_inputs,
-            threads=threads, workers=workers, memory_mb=memory_mb,
+            threads=threads, workers=workers, memory_mb=memory_mb, blocks=blocks,
         )
         row = [[values.get(name, 0.0) for name in self.feature_names]]
         raw = float(self.booster.predict(np.asarray(row, dtype=float))[0])

@@ -59,6 +59,16 @@ class BloomFilter:
         merged._data = bytearray(a | b for a, b in zip(self._data, other._data))
         return merged
 
+    def overlaps(self, other: "BloomFilter") -> bool:
+        """True if the two filters may share at least one value.
+
+        False means the underlying value sets are provably disjoint (no false
+        negatives), which makes it safe to skip a join pair.
+        """
+        if self.bits != other.bits or self.hashes != other.hashes:
+            raise ValueError("Bloom filters have incompatible parameters")
+        return any(a & b for a, b in zip(self._data, other._data))
+
     def to_bytes(self) -> bytes:
         return struct.pack(">II", self.bits, self.hashes) + bytes(self._data)
 
@@ -83,7 +93,7 @@ class BloomFilter:
         *,
         bits_per_item: int = 10,
         hashes: int = 7,
-        min_bits: int = 64,
+        min_bits: int = 1024,
     ) -> "BloomFilter":
         if bits_per_item < 1:
             raise ValueError("bits_per_item must be >= 1")

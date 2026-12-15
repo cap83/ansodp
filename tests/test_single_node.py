@@ -11,3 +11,17 @@ def test_single_node_benchmark_matches_direct(tmp_path):
     assert direct["value"] == planner["value"] == 2_000
     assert planner["threads"] == 1
     assert planner["tasks"] > 0
+
+
+def test_single_node_benchmark_supports_multiple_facts_blocks(tmp_path):
+    summary = benchmark(
+        tmp_path / "single_blocks",
+        facts_rows=2_000,
+        dim_rows=500,
+        hot_fraction=0.9,
+        facts_parts=4,
+        repeats=1,
+    )
+    assert summary["all_values_match"]
+    assert summary["facts_parts"] == 4
+    assert summary["variants"][0]["value"] == summary["variants"][2]["value"] == 2_000

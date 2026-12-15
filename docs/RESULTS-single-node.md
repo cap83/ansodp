@@ -34,19 +34,19 @@ parquet-файлы; прямой DuckDB выполняет запрос одни
 
 ## Single-node C2
 
-Собраны трассы одного узла: 48 сценариев (facts 20k/100k/300k, dim 5k/50k,
-hot 0.3/0.9, DuckDB threads 1/2, memory 256/1024 MB), 96 прогонов, 288 задач.
-В признаки добавлены `threads`, `workers` и `memory_mb`; `nodes=1`; сетевые
-признаки не используются.
+Собраны трассы одного узла: 96 сценариев (facts 20k/100k/300k, dim 5k/50k,
+hot 0.3/0.9, DuckDB threads 1/2, memory 256/1024 MB, facts blocks 1/4),
+192 прогона, 576 задач. В признаки добавлены `threads`, `workers`,
+`memory_mb` и `blocks`; `nodes=1`; сетевые признаки не используются.
 
-- holdout (12 сценариев): q-error median **1.06**, p90 **1.16**, p99 **1.36**;
-- baseline: median 2.09, p90 3.47;
-- модель 266 629 байт, reload diff 0, инференс медиана 70.4 мкс, бюджет OK;
+- holdout (24 сценария): q-error median **1.11**, p90 **1.32**, p99 **1.59**;
+- baseline: median 2.48, p90 4.20;
+- модель 444 925 байт, reload diff 0, инференс медиана 79.5 мкс, бюджет OK;
 - kinds в датасете: 3 (join/gather/aggregate).
 
-Данные небольшие (288 задач), поэтому это стартовая модель, а не финальное
+Данные небольшие (576 задач), поэтому это стартовая модель, а не финальное
 качество. Задача выбора стратегии здесь тривиальна (все записи — `single`);
-block-level признаки и блочный executor — следующие итерации.
+блочный executor (параллельное выполнение блоков) — следующая итерация.
 
 ## Sidecar-статистики
 
@@ -66,9 +66,13 @@ sketch'и переносятся в `ColumnStats.bloom/hll`. `attach_to_executor
 обязательного `measure_stats`. Тест показывает, что с предзагруженной
 статистикой salt срабатывает при `measure_skew=False`.
 
-Использование Bloom/HLL в самих операторах (semi-join reduction, pruning
-блоков, оценка NDV join-ключей) пока не подключено — это следующий шаг после
-block-level executor'а.
+Bloom уже используется в планировщике для **pruning broadcast-кандидатов**: если
+Bloom малого subset и Bloom больших subset'ов на ноде доказуемо не пересекаются,
+join на этой ноде пропускается (false positives только мешают pruning, но не
+нарушают корректность). Тест проверяет, что нода с заведомо несовпадающими
+ключами не получает replicate/join. HLL переносится в `ColumnStats` как NDV-
+метаданные; его использование для оценки join-cardinality и semi-join
+reduction — следующий шаг.
 
 ## Воспроизведение
 
@@ -84,5 +88,5 @@ python -m ansodp.train_cost \
   --data data/single_node_tasks.jsonl --out data/single_node_cost.txt
 ```
 
-`single_node_dataset` по умолчанию использует `--threads 1,2` и
-`--memory 256,1024`.
+`single_node_dataset` по умолчанию использует `--threads 1,2`,
+`--memory 256,1024` и `--parts 1,4` (число блоков facts).

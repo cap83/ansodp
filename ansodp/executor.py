@@ -266,6 +266,11 @@ class Executor:
     def subset(self, subset_id: str) -> Subset:
         return self._get(subset_id)
 
+    def block_count(self, subset_id: str, node: str | None = None) -> int:
+        """Number of physical parquet blocks/files backing a subset on a node."""
+        subset = self.ensure_live(subset_id)
+        return len(self._files_for(subset_id, node or subset.node))
+
     def set_columns(self, subset_id: str, columns: Sequence[ColumnStats]) -> None:
         """Attach externally measured/loaded column statistics to a subset."""
         with self._lock:

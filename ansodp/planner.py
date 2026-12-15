@@ -29,6 +29,7 @@ from typing import Any, Mapping, Sequence
 
 from .executor import Executor
 from .netmodel import NetworkModel
+from .sketches import BloomFilter
 from .subset import StepKind, Task
 from .world import quote_identifier
 
@@ -609,6 +610,42 @@ class SqlPlanner:
             return "broadcast_left" if left_rows <= right_rows else "broadcast_right"
         return "shuffle"
 
+    def _bloom_disjoint(
+        self,
+        small_id: str,
+        big_id: str,
+        small_keys: Sequence[str],
+        big_keys: Sequence[str],
+    ) -> bool:
+        """True when Bloom filters prove the two subsets cannot join.
+
+        Only pairs where both sides actually carry a Bloom sketch are inspected;
+        missing/incompatible sketches conservatively mean "may match".
+        """
+        small_subset = self.executor.subset(small_id)
+        big_subset = self.executor.subset(big_id)
+        for small_key, big_key in zip(small_keys, big_keys):
+            try:
+                small_column = small_subset.column(small_key)
+                big_column = big_subset.column(big_key)
+            except KeyError:
+                continue
+            if not small_column.bloom or not big_column.bloom:
+                continue
+            try:
+                small_bloom = BloomFilter.from_base64(small_column.bloom)
+                big_bloom = BloomFilter.from_base64(big_column.bloom)
+                if (small_bloom.bits, small_bloom.hashes) != (
+                    big_bloom.bits,
+                    big_bloom.hashes,
+                ):
+                    continue
+                if not small_bloom.overlaps(big_bloom):
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _network_cost_ms(self, tasks: Sequence[dict[str, Any]]) -> float:
         """Network transfer estimate for candidate exchange tasks (ADR-007)."""
         if self.network_model is None:
@@ -622,6 +659,13 @@ class SqlPlanner:
                 continue
             total_ms += float(self.network_model.transfer_ms(nbytes, source, target))
         return total_ms
+
+    def _blocks(self, subset_ids: Sequence[str], node: str | None = None) -> int:
+        total = 0
+        for subset_id in subset_ids:
+            counter = getattr(self.executor, "block_count", None)
+            total += int(counter(subset_id, node)) if counter is not None else 1
+        return total
 
     def _task_descriptors(
         self,
@@ -655,6 +699,7 @@ class SqlPlanner:
                                 "rows_in": item.rows,
                                 "bytes_in": item.bytes,
                                 "n_inputs": 1,
+                                "blocks": self._blocks([item.id]),
                                 "source": item.node,
                                 "target": node,
                             }
@@ -672,6 +717,7 @@ class SqlPlanner:
                         "rows_in": small_rows + sum((item.rows or 0) for item in big),
                         "bytes_in": small_bytes + sum((item.bytes or 0) for item in big),
                         "n_inputs": len(ids) + len(big_node_ids),
+                        "blocks": self._blocks(ids) + self._blocks(big_node_ids, node),
                         "node": node,
                     }
                 )
@@ -689,6 +735,7 @@ class SqlPlanner:
                         "rows_in": (item.rows / self.partitions) if item.rows is not None else None,
                         "bytes_in": (item.bytes / self.partitions) if item.bytes is not None else None,
                         "n_inputs": 1,
+                        "blocks": self._blocks([item.id]),
                         "source": item.node,
                         "target": target,
                     }
@@ -703,6 +750,7 @@ class SqlPlanner:
                     "rows_in": total_rows / self.partitions,
                     "bytes_in": total_bytes / self.partitions,
                     "n_inputs": len(left_ids) + len(right_ids),
+                    "blocks": self._blocks(left_ids) + self._blocks(right_ids),
                     "node": node,
                 }
             )
@@ -745,6 +793,7 @@ class SqlPlanner:
                     kwargs["memory_mb"] = getattr(
                         self.executor, "duckdb_memory_limit_mb", None
                     )
+                    kwargs["blocks"] = task.get("blocks")
                 return float(
                     self.cost_model.predict_task(
                         str(task["kind"]),
@@ -802,24 +851,58 @@ class SqlPlanner:
             small_is_left = strategy.endswith("_left")
             small_ids = left_ids if small_is_left else right_ids
             big_ids = right_ids if small_is_left else left_ids
-            target_nodes = sorted({self.executor.subset(subset_id).node for subset_id in big_ids})
-            for subset_id in small_ids:
-                for node in target_nodes:
-                    if not self.executor.subset(subset_id).is_available_on(node):
-                        self.executor.replicate(subset_id, node)
+            small_key_columns = left_keys if small_is_left else right_keys
+            big_key_columns = right_keys if small_is_left else left_keys
             by_node: dict[str, list[str]] = {}
             for subset_id in big_ids:
                 by_node.setdefault(self.executor.subset(subset_id).node, []).append(subset_id)
 
+            active_by_node: dict[str, list[str]] = {}
+            for node, big_node_ids in by_node.items():
+                active = [
+                    subset_id
+                    for subset_id in small_ids
+                    if not all(
+                        self._bloom_disjoint(
+                            subset_id,
+                            big_subset_id,
+                            small_key_columns,
+                            big_key_columns,
+                        )
+                        for big_subset_id in big_node_ids
+                    )
+                ]
+                if active:
+                    active_by_node[node] = active
+            if not active_by_node:
+                # The Bloom-pruned join is provably empty. Keep one normal
+                # execution path instead of returning no relation here.
+                active_by_node = {node: list(small_ids) for node in by_node}
+
+            for node, active_small_ids in active_by_node.items():
+                for subset_id in active_small_ids:
+                    if not self.executor.subset(subset_id).is_available_on(node):
+                        self.executor.replicate(subset_id, node)
+
             def join_on_node(item: tuple[str, list[str]]) -> str:
                 node, big_node_ids = item
+                active_small_ids = active_by_node[node]
                 if small_is_left:
-                    task = self.executor.join(small_ids, big_node_ids, on_sql, node, projection=projection)
+                    task = self.executor.join(
+                        active_small_ids, big_node_ids, on_sql, node, projection=projection
+                    )
                 else:
-                    task = self.executor.join(big_node_ids, small_ids, on_sql, node, projection=projection)
+                    task = self.executor.join(
+                        big_node_ids, active_small_ids, on_sql, node, projection=projection
+                    )
                 return task.outputs[0]
 
-            return self.executor.parallel_map(join_on_node, list(by_node.items()))
+            items = [
+                (node, big_node_ids)
+                for node, big_node_ids in by_node.items()
+                if node in active_by_node
+            ]
+            return self.executor.parallel_map(join_on_node, items)
 
         left_partitions: dict[int, list[str]] = {}
         right_partitions: dict[int, list[str]] = {}

@@ -137,6 +137,12 @@ class MdtpExecutor:
     def subset(self, subset_id: str) -> Subset:
         return self._get(subset_id)
 
+    def block_count(self, subset_id: str, node: str | None = None) -> int:
+        # Table parts are not tracked in the subset metadata yet; one logical
+        # mdtpdb table is treated as one block until table_parts is wired in.
+        self.ensure_live(subset_id)
+        return 1
+
     @property
     def subsets(self) -> dict[str, Subset]:
         return dict(self._subsets)

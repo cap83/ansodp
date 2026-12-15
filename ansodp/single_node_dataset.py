@@ -36,6 +36,7 @@ def collect_single_node_dataset(
     hot_values: Sequence[float] = (0.3, 0.9),
     threads_values: Sequence[int] = (1, 2),
     memory_values: Sequence[int | None] = (256, 1024),
+    parts_values: Sequence[int] = (1, 4),
     repeats: int = 2,
     workers: int = 1,
 ) -> dict[str, Any]:
@@ -47,19 +48,21 @@ def collect_single_node_dataset(
     scenarios = 0
     runs = 0
     with out_path.open("w", encoding="utf-8", newline="\n") as handle:
-        for scenario_index, (facts_rows, dim_rows, hot, threads, memory) in enumerate(
-            (f, d, h, t, m)
+        for scenario_index, (facts_rows, dim_rows, hot, threads, memory, parts) in enumerate(
+            (f, d, h, t, m, p)
             for f in facts_rows_values
             for d in dim_rows_values
             for h in hot_values
             for t in threads_values
             for m in memory_values
+            for p in parts_values
         ):
             data = generate_data(
                 work / f"data-{scenario_index}",
                 facts_rows=facts_rows,
                 dim_rows=dim_rows,
                 hot_fraction=hot,
+                facts_parts=parts,
             )
             scenarios += 1
             for repeat in range(repeats):
@@ -72,13 +75,16 @@ def collect_single_node_dataset(
                     duckdb_memory_limit_mb=memory,
                 )
                 try:
-                    facts_id = executor.register(
-                        "facts", "n0", [data["facts"]], subset_id="facts-0"
-                    ).id
+                    facts_ids = [
+                        executor.register(
+                            "facts", "n0", [path], subset_id=f"facts-{index}"
+                        ).id
+                        for index, path in enumerate(data["facts_paths"])
+                    ]
                     dim_id = executor.register("dim", "n0", [data["dim"]], subset_id="dim-0").id
                     planner = SqlPlanner(
                         executor,
-                        {"facts": [facts_id], "dim": [dim_id]},
+                        {"facts": facts_ids, "dim": [dim_id]},
                         coordinator="n0",
                         partitions=1,
                         broadcast_max_rows=10_000_000,
@@ -89,13 +95,16 @@ def collect_single_node_dataset(
                     memory_label = str(memory) if memory is not None else "none"
                     config_id = (
                         f"single_f{facts_rows}_d{dim_rows}_h{hot}_t{threads}"
-                        f"_m{memory_label}_r{repeat}"
+                        f"_m{memory_label}_b{parts}_r{repeat}"
                     )
                     for task in result.tasks:
+                        blocks = sum(
+                            executor.block_count(input_id) for input_id in task.inputs
+                        ) or 1
                         record = {
                             "config_id": config_id,
                             "rows": facts_rows,
-                            "parts": 1,
+                            "parts": parts,
                             "hot_fraction": hot,
                             "concentrated": False,
                             "strategy": "single",
@@ -104,6 +113,7 @@ def collect_single_node_dataset(
                             "threads": threads,
                             "workers": workers,
                             "memory_mb": memory,
+                            "blocks": blocks,
                             "repeat": repeat,
                             "run_wall_ms": wall_ms,
                             "task": _task_dict(task),
@@ -130,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hot", default="0.3,0.9")
     parser.add_argument("--threads", default="1,2")
     parser.add_argument("--memory", default="256,1024")
+    parser.add_argument("--parts", default="1,4")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
@@ -141,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         hot_values=[float(value) for value in args.hot.split(",")],
         threads_values=[int(value) for value in args.threads.split(",")],
         memory_values=[int(value) for value in args.memory.split(",")],
+        parts_values=[int(value) for value in args.parts.split(",")],
         repeats=args.repeats,
         workers=args.workers,
     )
