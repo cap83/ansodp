@@ -258,6 +258,12 @@ class Executor:
     def subset(self, subset_id: str) -> Subset:
         return self._get(subset_id)
 
+    def set_columns(self, subset_id: str, columns: Sequence[ColumnStats]) -> None:
+        """Attach externally measured/loaded column statistics to a subset."""
+        with self._lock:
+            subset = self._get(subset_id)
+            self._subsets[subset_id] = replace(subset, columns=tuple(columns))
+
     @property
     def subsets(self) -> dict[str, Subset]:
         return dict(self._subsets)

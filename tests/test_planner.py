@@ -434,3 +434,42 @@ def test_network_model_can_flip_join_choice(tmp_path):
     assert decision["predicted_network_ms"]["broadcast_right"] > decision["predicted_network_ms"]["shuffle"]
     executor.close()
     con.close()
+
+
+def test_salted_join_uses_preloaded_sidecar_stats(tmp_path):
+    from ansodp.world import ColumnStats
+
+    executor = Executor(tmp_path, nodes=("n0", "n1", "n2"))
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE facts AS SELECT range AS i, "
+        "CASE WHEN range < 5000 THEN 0 ELSE 1 + range % 49 END AS k FROM range(10000)"
+    )
+    con.execute("CREATE TABLE dim AS SELECT range AS k, range % 7 AS v FROM range(50)")
+    f0 = executor.node_dir("n0") / "f0.parquet"
+    f1 = executor.node_dir("n1") / "f1.parquet"
+    d0 = executor.node_dir("n2") / "d0.parquet"
+    con.execute(f"COPY (SELECT * FROM facts WHERE i < 9000) TO '{f0.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY (SELECT * FROM facts WHERE i >= 9000) TO '{f1.as_posix()}' (FORMAT PARQUET)")
+    con.execute(f"COPY (SELECT * FROM dim) TO '{d0.as_posix()}' (FORMAT PARQUET)")
+    executor.register("facts", "n0", [f0], subset_id="f0")
+    executor.register("facts", "n1", [f1], subset_id="f1")
+    executor.register("dim", "n2", [d0], subset_id="d0")
+    executor.set_columns("f0", [ColumnStats(name="k", ndv=50, top_values=(("0", 5000),))])
+    planner = SqlPlanner(
+        executor,
+        {"facts": ["f0", "f1"], "dim": ["d0"]},
+        broadcast_max_rows=100_000,
+        partitions=3,
+        salt_factor=4,
+        measure_skew=False,
+        salt_min_gain=0.0,
+    )
+    result = planner.run("SELECT f.i, d.v FROM facts f JOIN dim d ON f.k = d.k")
+    assert result.rows == 10_000
+    assert planner.salt_decisions[-1]["skewed"] is True
+    assert planner.salt_decisions[-1]["salted"] is True
+    kinds = {task.kind for task in result.tasks}
+    assert StepKind.SHUFFLE in kinds and StepKind.MAP in kinds
+    executor.close()
+    con.close()

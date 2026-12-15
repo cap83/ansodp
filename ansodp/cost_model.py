@@ -32,6 +32,9 @@ def meta_path_for(model_path: str | Path) -> Path:
 class TaskCostModel:
     """A loaded LightGBM cost model with its feature schema."""
 
+    # Tells SqlPlanner that this model understands optional runtime features.
+    supports_runtime_features = True
+
     def __init__(self, booster: Any, feature_names: list[str], kinds: list[str], path: str | Path) -> None:
         self.booster = booster
         self.feature_names = list(feature_names)
@@ -62,6 +65,8 @@ class TaskCostModel:
         parallel: bool,
         nodes: int,
         n_inputs: int,
+        threads: int | None = None,
+        workers: int | None = None,
     ) -> dict[str, float]:
         values: dict[str, float] = {
             "rows_in": float(rows_in) if rows_in is not None else -1.0,
@@ -71,6 +76,8 @@ class TaskCostModel:
             "parallel": 1.0 if parallel else 0.0,
             "nodes": float(nodes),
             "n_inputs": float(n_inputs),
+            "threads": float(threads) if threads is not None else 1.0,
+            "workers": float(workers) if workers is not None else 1.0,
         }
         for known in self.kinds:
             values[f"kind_{known}"] = 1.0 if kind == known else 0.0
@@ -85,12 +92,15 @@ class TaskCostModel:
         parallel: bool = False,
         nodes: int = 1,
         n_inputs: int = 1,
+        threads: int | None = None,
+        workers: int | None = None,
     ) -> float:
         """Predicted task latency in milliseconds."""
         import numpy as np
 
         values = self._values(
-            kind, rows_in, bytes_in, parallel=parallel, nodes=nodes, n_inputs=n_inputs
+            kind, rows_in, bytes_in, parallel=parallel, nodes=nodes, n_inputs=n_inputs,
+            threads=threads, workers=workers,
         )
         row = [[values.get(name, 0.0) for name in self.feature_names]]
         raw = float(self.booster.predict(np.asarray(row, dtype=float))[0])

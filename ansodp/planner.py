@@ -733,20 +733,26 @@ class SqlPlanner:
             nodes = len(self.executor.nodes)
             predicted_compute: dict[str, float] = {}
             predicted_network: dict[str, float] = {}
-            for name, tasks in candidates.items():
-                predicted_compute[name] = sum(
-                    float(
-                        self.cost_model.predict_task(
-                            str(task["kind"]),
-                            task.get("rows_in"),
-                            task.get("bytes_in"),
-                            parallel=parallel,
-                            nodes=nodes,
-                            n_inputs=int(task.get("n_inputs", 1)),
-                        )
+            def predict_task(task: Mapping[str, Any]) -> float:
+                kwargs: dict[str, Any] = {
+                    "parallel": parallel,
+                    "nodes": nodes,
+                    "n_inputs": int(task.get("n_inputs", 1)),
+                }
+                if getattr(self.cost_model, "supports_runtime_features", False):
+                    kwargs["threads"] = getattr(self.executor, "duckdb_threads", None)
+                    kwargs["workers"] = getattr(self.executor, "max_workers", None)
+                return float(
+                    self.cost_model.predict_task(
+                        str(task["kind"]),
+                        task.get("rows_in"),
+                        task.get("bytes_in"),
+                        **kwargs,
                     )
-                    for task in tasks
                 )
+
+            for name, tasks in candidates.items():
+                predicted_compute[name] = sum(predict_task(task) for task in tasks)
                 predicted_network[name] = self._network_cost_ms(tasks)
             predicted_total = {
                 name: predicted_compute[name] + predicted_network[name]

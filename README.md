@@ -41,6 +41,8 @@
     35,7 млн строк: перекос кладёт 95% данных в один бакет.
 15. **[docs/RESULTS-net-emulation.md](docs/RESULTS-net-emulation.md)** — 10
     виртуальных нод с разной сетью: где broadcast проигрывает shuffle.
+16. **[docs/RESULTS-single-node.md](docs/RESULTS-single-node.md)** — single-node
+    бенчмарк DuckDB vs наш planner, single-node C2 и sidecar-статистики.
 
 ## Что уже есть в коде
 
@@ -74,6 +76,9 @@
 | `ansodp/mdtp_plan.py` | запуск запроса планировщика на mdtpdb-нодах с проверкой эталона |
 | `ansodp/mdtp_skew.py` | генерация большого перекошенного `skew_facts` и сравнение стратегий на mdtpdb |
 | `ansodp/net_experiment.py` | 10-нодовая эмуляция с разными профилями сети и оценкой сетевой стоимости обменов |
+| `ansodp/single_node.py` | single-node бенчмарк direct DuckDB vs наш planner, с `duckdb_threads` |
+| `ansodp/single_node_dataset.py` | сбор single-node трасс задач с признаками threads/workers |
+| `ansodp/stats_catalog.py` | sidecar-статистики (NDV/top-k/min-max/null-count) вне parquet |
 | `ansodp/world_features.py` | признаки из снимка мира, присоединяемые к операторам (таблицы, NDV, перекос, ёмкость) |
 
 Зависимостей у ядра нет. `duckdb` нужен только для извлечения планов, `lightgbm`
@@ -218,6 +223,9 @@ $env:TEMP="$PWD\.tmp"; $env:TMP="$PWD\.tmp"; python -m pytest -q
   shuffle при большой правой таблице. `SqlPlanner` уже умеет учитывать
   `NetworkModel` в выборе стратегии (при наличии cost-модели), но C2 пока не
   обучена на сетевых профилях и 10–100 нодах (см. `docs/RESULTS-net-emulation.md`).
+- На single-node наш executor с пошаговой материализацией пока медленнее
+  прямого DuckDB (164 против 13 мс на 500k×200k); нужен pipeline/mini-batch
+  режим или меньше materialization points (см. `docs/RESULTS-single-node.md`).
 
 ## Статус
 

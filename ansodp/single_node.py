@@ -1,0 +1,252 @@
+"""Controlled single-node benchmark: direct DuckDB vs the ANSODP planner.
+
+All execution uses real parquet files and real DuckDB.  The planner path forces
+DuckDB to one thread per task (``duckdb_threads=1``), so parallelism is under
+our scheduler's control; the direct path is measured both single-threaded and
+with DuckDB's default thread count.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import statistics
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+from .executor import Executor
+from .planner import SqlPlanner
+from .stats_catalog import StatsCatalog, attach_to_executor, measure_distributions
+
+QUERY = "SELECT count(*) AS n FROM facts f JOIN dim d ON f.k = d.k"
+
+
+def _write(con: Any, query: str, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con.execute(f"COPY ({query}) TO '{path.as_posix()}' (FORMAT PARQUET)")
+
+
+def generate_data(
+    root: str | Path,
+    *,
+    facts_rows: int = 500_000,
+    dim_rows: int = 200_000,
+    hot_fraction: float = 0.9,
+) -> dict[str, Any]:
+    """Create one facts parquet and one dim parquet on a single virtual node."""
+    root = Path(root)
+    if root.exists():
+        shutil.rmtree(root)
+    executor = Executor(root, nodes=("n0",), max_workers=1)
+    import duckdb
+
+    con = duckdb.connect()
+    try:
+        hot_rows = int(facts_rows * hot_fraction)
+        facts_path = executor.node_dir("n0") / "facts.parquet"
+        _write(
+            con,
+            "SELECT range AS i, "
+            f"CASE WHEN range < {hot_rows} THEN 0 ELSE range % {dim_rows} END AS k "
+            f"FROM range({facts_rows})",
+            facts_path,
+        )
+        dim_path = executor.node_dir("n0") / "dim.parquet"
+        _write(con, f"SELECT range AS k, range % 7 AS v FROM range({dim_rows})", dim_path)
+    finally:
+        con.close()
+        executor.close()
+    return {"facts": facts_path, "dim": dim_path, "facts_rows": facts_rows, "dim_rows": dim_rows}
+
+
+def collect_stats(data: dict[str, Any]) -> StatsCatalog:
+    """Measure sidecar distributions for the generated single-node tables."""
+    import duckdb
+
+    con = duckdb.connect()
+    try:
+        records = []
+        records.extend(
+            measure_distributions(
+                con,
+                f"read_parquet('{Path(data['facts']).as_posix()}')",
+                table="facts",
+                subset="facts-0",
+                node="n0",
+                columns=["i", "k"],
+            )
+        )
+        records.extend(
+            measure_distributions(
+                con,
+                f"read_parquet('{Path(data['dim']).as_posix()}')",
+                table="dim",
+                subset="dim-0",
+                node="n0",
+                columns=["k", "v"],
+            )
+        )
+    finally:
+        con.close()
+    return StatsCatalog(records)
+
+
+def direct_duckdb(
+    facts: Path,
+    dim: Path,
+    *,
+    threads: int | None = 1,
+    repeats: int = 1,
+) -> dict[str, Any]:
+    """Run the same logical query straight against the parquet files."""
+    import duckdb
+
+    sql = (
+        f"SELECT count(*) AS n FROM read_parquet('{facts.as_posix()}') AS f "
+        f"JOIN read_parquet('{dim.as_posix()}') AS d ON f.k = d.k"
+    )
+    runs: list[float] = []
+    value = None
+    effective_threads = None
+    for _ in range(repeats):
+        con = duckdb.connect()
+        try:
+            if threads is not None:
+                con.execute(f"SET threads = {int(threads)}")
+            effective_threads = int(con.execute("SELECT current_setting('threads')").fetchone()[0])
+            started = time.perf_counter()
+            result = con.execute(sql).fetchall()
+            runs.append((time.perf_counter() - started) * 1000.0)
+            value = int(result[0][0])
+        finally:
+            con.close()
+    return {
+        "variant": f"duckdb_{effective_threads}t",
+        "value": value,
+        "rows": 1,
+        "threads": effective_threads,
+        "runs_ms": runs,
+        "median_ms": statistics.median(runs),
+    }
+
+
+def planner_once(
+    data: dict[str, Any],
+    work: str | Path,
+    *,
+    repeats: int = 1,
+    catalog: StatsCatalog | None = None,
+) -> dict[str, Any]:
+    """Run the same query through Executor + SqlPlanner on a single node."""
+    import duckdb
+
+    runs: list[float] = []
+    tasks_count = 0
+    rows = None
+    value = None
+    decisions: list[dict[str, Any]] = []
+    work = Path(work)
+    for run_index in range(repeats):
+        run_root = work / f"run-{run_index}"
+        executor = Executor(
+            run_root,
+            nodes=("n0",),
+            max_workers=1,
+            duckdb_threads=1,
+        )
+        try:
+            facts_id = executor.register(
+                "facts", "n0", [data["facts"]], subset_id="facts-0"
+            ).id
+            dim_id = executor.register("dim", "n0", [data["dim"]], subset_id="dim-0").id
+            if catalog is not None:
+                attach_to_executor(executor, catalog)
+            planner = SqlPlanner(
+                executor,
+                {"facts": [facts_id], "dim": [dim_id]},
+                coordinator="n0",
+                partitions=1,
+                broadcast_max_rows=10_000_000,
+            )
+            started = time.perf_counter()
+            result = planner.run(QUERY)
+            runs.append((time.perf_counter() - started) * 1000.0)
+            rows = result.rows
+            tasks_count = len(result.tasks)
+            decisions = planner.decisions
+            con = duckdb.connect()
+            try:
+                value = int(
+                    con.execute(
+                        f"SELECT * FROM read_parquet('{result.path.as_posix()}')"
+                    ).fetchone()[0]
+                )
+            finally:
+                con.close()
+        finally:
+            executor.close()
+    return {
+        "variant": "ansodp_1t",
+        "value": value,
+        "rows": rows,
+        "threads": 1,
+        "runs_ms": runs,
+        "median_ms": statistics.median(runs),
+        "tasks": tasks_count,
+        "decisions": decisions,
+    }
+
+
+def benchmark(
+    work: str | Path,
+    *,
+    facts_rows: int = 500_000,
+    dim_rows: int = 200_000,
+    hot_fraction: float = 0.9,
+    repeats: int = 1,
+) -> dict[str, Any]:
+    work = Path(work)
+    data = generate_data(
+        work / "data", facts_rows=facts_rows, dim_rows=dim_rows, hot_fraction=hot_fraction
+    )
+    direct_one = direct_duckdb(data["facts"], data["dim"], threads=1, repeats=repeats)
+    direct_default = direct_duckdb(data["facts"], data["dim"], threads=None, repeats=repeats)
+    catalog = collect_stats(data)
+    stats_path = work / "stats.jsonl"
+    stats_records = catalog.write_jsonl(stats_path)
+    planner = planner_once(data, work, repeats=repeats, catalog=catalog)
+    return {
+        "facts_rows": facts_rows,
+        "dim_rows": dim_rows,
+        "data": {"facts": data["facts"].as_posix(), "dim": data["dim"].as_posix()},
+        "stats": {"path": stats_path.as_posix(), "records": stats_records},
+        "variants": [direct_one, direct_default, planner],
+        "all_values_match": len(
+            {direct_one["value"], direct_default["value"], planner["value"]}
+        ) == 1,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Single-node DuckDB vs ANSODP benchmark")
+    parser.add_argument("--work", default="data/single_node")
+    parser.add_argument("--facts-rows", type=int, default=500_000)
+    parser.add_argument("--dim-rows", type=int, default=200_000)
+    parser.add_argument("--hot-fraction", type=float, default=0.9)
+    parser.add_argument("--repeats", type=int, default=1)
+    args = parser.parse_args(argv)
+    summary = benchmark(
+        args.work,
+        facts_rows=args.facts_rows,
+        dim_rows=args.dim_rows,
+        hot_fraction=args.hot_fraction,
+        repeats=args.repeats,
+    )
+    print(json.dumps(summary, ensure_ascii=False, default=str, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
